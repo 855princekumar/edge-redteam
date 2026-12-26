@@ -7,7 +7,7 @@ name: ZAP baseline (reusable)
 #
 #   jobs:
 #     dast:
-#       uses: edge-redteam/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
+#       uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
 #       with:
 #         target_url: http://127.0.0.1:8080
 #         rules_file: ci/zap-rules.conf   # optional
@@ -41,11 +41,11 @@ jobs:
       contents: read
     steps:
       - name: Check out the caller repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
       - name: Check out edge-redteam for the shared baseline
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
         with:
-          repository: edge-redteam/edge-redteam
+          repository: 855princekumar/edge-redteam
           ref: ${{ inputs.edge_redteam_ref }}
           path: _edge-redteam
       - name: Build the effective rules file (shared baseline plus any caller rules)
@@ -57,7 +57,7 @@ jobs:
           fi
           echo "effective rules:"; cat .zap-rules.conf
       - name: ZAP baseline scan
-        uses: zaproxy/action-baseline@v0.12.0
+        uses: zaproxy/action-baseline@66042c8e7e24680119199a017e5b0e8603bf4dae   # v0.12.0
         with:
           target: ${{ inputs.target_url }}
           rules_file_name: .zap-rules.conf

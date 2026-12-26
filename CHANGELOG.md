@@ -37,4 +37,4 @@ First release.
   Dependabot, and tests for the runner, the pack loader, the target-safety refusal, the audit
   gate and a sample of the probes.
 
-[0.1.0]: https://example.com/edge-redteam/releases/tag/v0.1.0
+[0.1.0]: https://github.com/855princekumar/edge-redteam/releases/tag/v0.1.0

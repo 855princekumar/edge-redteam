@@ -20,8 +20,8 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://example.com/edge-redteam"
-Source = "https://example.com/edge-redteam"
+Homepage = "https://github.com/855princekumar/edge-redteam"
+Source = "https://github.com/855princekumar/edge-redteam"
 
 [project.scripts]
 edge-redteam = "edge_redteam.runner:main"

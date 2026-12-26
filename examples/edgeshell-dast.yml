@@ -23,8 +23,8 @@ jobs:
     name: edge-redteam web pack against a disposable instance
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
         with:
           python-version: "3.12"
 
@@ -47,14 +47,14 @@ jobs:
             --target http://127.0.0.1:8080 \
             --out dast-report/
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5
         with:
           name: dast-report
           path: dast-report/
 
   zap:
     name: Shared OWASP ZAP baseline
-    uses: edge-redteam/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
+    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
     with:
       target_url: http://127.0.0.1:8080
       rules_file: ci/zap-rules.conf          # this repo's own extra rules (optional)
@@ -64,7 +64,7 @@ jobs:
 #
 #   jobs:
 #     audit-gate:
-#       uses: edge-redteam/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
+#       uses: 855princekumar/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
 #       with:
 #         version: ${{ github.ref_name }}
 #         edge_redteam_ref: v0.1.0

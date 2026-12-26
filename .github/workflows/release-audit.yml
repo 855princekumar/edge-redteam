@@ -6,7 +6,7 @@ name: Release audit gate (reusable)
 #
 #   jobs:
 #     audit-gate:
-#       uses: edge-redteam/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
+#       uses: 855princekumar/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
 #       with:
 #         version: ${{ github.ref_name }}      # a tag like v1.2.3, or a bare version
 #         audits_dir: docs/audits              # optional
@@ -40,14 +40,14 @@ jobs:
       contents: read
     steps:
       - name: Check out the caller repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
       - name: Check out edge-redteam for the gate script
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
         with:
-          repository: edge-redteam/edge-redteam
+          repository: 855princekumar/edge-redteam
           ref: ${{ inputs.edge_redteam_ref }}
           path: _edge-redteam
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
         with:
           python-version: "3.12"
       - name: Check the audit report
