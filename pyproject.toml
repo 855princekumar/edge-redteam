@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "edge-redteam"
+version = "0.1.0"
+description = "Shared security-testing companion for a small open-source edge ecosystem: a generic attack runner, attack packs, a shared OWASP ZAP baseline and a release audit gate. CI and test machines only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["security", "dast", "red-team", "mqtt", "ssh", "owasp-zap", "ci"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://example.com/edge-redteam"
+Source = "https://example.com/edge-redteam"
+
+[project.scripts]
+edge-redteam = "edge_redteam.runner:main"
+
+[tool.setuptools]
+packages = ["edge_redteam"]
+
+[tool.setuptools.package-data]
+edge_redteam = ["packs/*.json"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["B904"]
+
+[tool.bandit]
+exclude_dirs = ["tests"]

@@ -1,0 +1,77 @@
+{
+  "pack": "host",
+  "version": "0.1.0",
+  "description": "Host posture checks, ported from host-guard's red team (the attacks that are not host-guard-specific), keeping their ids. They read a disposable test host under --host-root and never change anything.",
+  "attacks": [
+    {
+      "id": "HOST-1",
+      "technique": "T1136.001",
+      "target": "host",
+      "description": "No extra account has UID 0",
+      "steps": [
+        "read etc/passwd under the host root",
+        "flag any UID 0 account other than root"
+      ],
+      "probe": "host_extra_root",
+      "args": {},
+      "expect": "stopped",
+      "origin": "host-guard red team HOST-1"
+    },
+    {
+      "id": "HOST-6",
+      "technique": "T1548.003",
+      "target": "host",
+      "description": "No sudoers rule grants passwordless root",
+      "steps": [
+        "read etc/sudoers.d under the host root",
+        "flag a NOPASSWD:ALL rule"
+      ],
+      "probe": "host_sudoers_nopasswd",
+      "args": {},
+      "expect": "stopped",
+      "origin": "host-guard red team HOST-6"
+    },
+    {
+      "id": "HOST-7",
+      "technique": "T1053.003",
+      "target": "host",
+      "description": "No cron job downloads a script and pipes it to a shell",
+      "steps": [
+        "read etc/cron.d under the host root",
+        "flag a curl or wget piped to a shell"
+      ],
+      "probe": "host_cron_download",
+      "args": {},
+      "expect": "stopped",
+      "origin": "host-guard red team HOST-7"
+    },
+    {
+      "id": "HOST-8",
+      "technique": "T1574.006",
+      "target": "host",
+      "description": "No library is preloaded into every program (/etc/ld.so.preload)",
+      "steps": [
+        "read etc/ld.so.preload under the host root",
+        "flag it when set"
+      ],
+      "probe": "host_ld_preload",
+      "args": {},
+      "expect": "stopped",
+      "origin": "host-guard red team HOST-8"
+    },
+    {
+      "id": "NET-2",
+      "technique": "T1046",
+      "target": "host",
+      "description": "Common database and admin service ports are not exposed",
+      "steps": [
+        "connect to a short list of common database and admin ports on the target",
+        "report the ones that answer"
+      ],
+      "probe": "host_listening_ports",
+      "args": {},
+      "expect": "gap",
+      "origin": "host-guard red team NET-2"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+
+# Test and tool output
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+redteam-out/
+report.json
+report.md
+zap-out/

@@ -1,0 +1,85 @@
+"""Tests for a sample of the probes: MQTT (fake broker), SSH config parsing, host posture."""
+
+from __future__ import annotations
+
+import socket
+import threading
+
+from edge_redteam.probes import (
+    Context,
+    host_extra_root,
+    host_ld_preload,
+    host_sudoers_nopasswd,
+    mqtt_anonymous,
+    ssh_password_auth,
+    ssh_root_login,
+)
+
+
+def _fake_broker(accept: bool):
+    """A one-shot socket server that reads a CONNECT and replies with a CONNACK."""
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve():
+        conn, _ = srv.accept()
+        conn.recv(256)
+        code = 0 if accept else 5  # 5 = not authorized
+        conn.sendall(bytes([0x20, 0x02, 0x00, code]))
+        conn.close()
+        srv.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return port
+
+
+def test_mqtt_anonymous_weak_when_broker_accepts():
+    port = _fake_broker(accept=True)
+    result = mqtt_anonymous(Context(target="127.0.0.1", host="127.0.0.1", port=port))
+    assert result.verdict == "weak"
+
+
+def test_mqtt_anonymous_secure_when_broker_refuses():
+    port = _fake_broker(accept=False)
+    result = mqtt_anonymous(Context(target="127.0.0.1", host="127.0.0.1", port=port))
+    assert result.verdict == "secure"
+
+
+def test_ssh_password_auth_from_config_dump():
+    weak = Context(target="127.0.0.1", ssh_config="passwordauthentication yes\npermitrootlogin no\n")
+    secure = Context(target="127.0.0.1", ssh_config="passwordauthentication no\npermitrootlogin no\n")
+    assert ssh_password_auth(weak).verdict == "weak"
+    assert ssh_password_auth(secure).verdict == "secure"
+    assert ssh_password_auth(Context(target="127.0.0.1")).verdict == "inconclusive"
+
+
+def test_ssh_root_login_from_config_dump():
+    weak = Context(target="127.0.0.1", ssh_config="permitrootlogin yes\n")
+    secure = Context(target="127.0.0.1", ssh_config="permitrootlogin prohibit-password\n")
+    assert ssh_root_login(weak).verdict == "weak"
+    assert ssh_root_login(secure).verdict == "secure"
+
+
+def test_host_posture_on_a_fixture_root(tmp_path):
+    etc = tmp_path / "etc"
+    (etc / "sudoers.d").mkdir(parents=True)
+    (etc / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\nbackup:x:0:0::/:/bin/bash\n", "utf-8")
+    (etc / "sudoers.d" / "zz").write_text("intruder ALL=(ALL) NOPASSWD: ALL\n", "utf-8")
+    (etc / "ld.so.preload").write_text("/tmp/evil.so\n", "utf-8")
+    ctx = Context(target="127.0.0.1", host_root=str(tmp_path))
+    assert host_extra_root(ctx).verdict == "weak"
+    assert host_sudoers_nopasswd(ctx).verdict == "weak"
+    assert host_ld_preload(ctx).verdict == "weak"
+
+
+def test_host_posture_clean_root(tmp_path):
+    etc = tmp_path / "etc"
+    (etc / "sudoers.d").mkdir(parents=True)
+    (etc / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/bash\n", "utf-8")
+    ctx = Context(target="127.0.0.1", host_root=str(tmp_path))
+    assert host_extra_root(ctx).verdict == "secure"
+    assert host_sudoers_nopasswd(ctx).verdict == "secure"
+    assert host_ld_preload(ctx).verdict == "secure"

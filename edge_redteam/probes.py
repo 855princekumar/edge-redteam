@@ -1,0 +1,559 @@
+"""The probes the runner can execute, all standard library.
+
+A probe inspects a target and returns an Observation whose verdict is one of:
+
+  secure        the weakness the attack looks for was not present (a defense held);
+  weak          the weakness was present;
+  inconclusive  the probe could not reach or judge the target.
+
+A probe never changes the target's state in a way that outlives the check, keeps payloads
+small, and is meant for a disposable test target only. The runner enforces that upstream.
+"""
+
+from __future__ import annotations
+
+import http.client
+import re
+import socket
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HTTP_TIMEOUT = 8.0
+
+
+@dataclass
+class Observation:
+    verdict: str  # secure | weak | inconclusive
+    evidence: str
+    detail: dict = field(default_factory=dict)
+
+
+@dataclass
+class Context:
+    """What a probe needs to reach a target. Built by the runner from the CLI."""
+
+    target: str
+    host: str = ""
+    port: int = 0
+    host_root: str = "/"
+    ssh_config: str = ""
+    timeout: float = HTTP_TIMEOUT
+
+
+# --------------------------------------------------------------------------- HTTP helpers
+
+
+def _http_request(ctx: Context, method: str, path: str, body: str | None = None,
+                  headers: dict | None = None, follow: bool = False):
+    """One HTTP(S) request. Returns (status, headers_list, body_text). TLS uses verified certs."""
+    parts = urlsplit(ctx.target)
+    scheme = parts.scheme or "http"
+    host = parts.hostname or ctx.host
+    port = parts.port or (443 if scheme == "https" else 80)
+    if scheme == "https":
+        conn = http.client.HTTPSConnection(host, port, timeout=ctx.timeout)
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=ctx.timeout)
+    hdrs = {"User-Agent": "edge-redteam/0.1.0", "Connection": "close"}
+    if headers:
+        hdrs.update(headers)
+    try:
+        conn.request(method, path, body=body, headers=hdrs)
+        resp = conn.getresponse()
+        text = resp.read(65536).decode("utf-8", "replace")
+        header_list = resp.getheaders()
+        status = resp.status
+    finally:
+        conn.close()
+    if follow and status in (301, 302, 303, 307, 308):
+        location = dict((k.lower(), v) for k, v in header_list).get("location", "")
+        return status, header_list, text, location
+    if follow:
+        return status, header_list, text, ""
+    return status, header_list, text
+
+
+def _header(header_list, name: str) -> str:
+    name = name.lower()
+    return "; ".join(v for k, v in header_list if k.lower() == name)
+
+
+# --------------------------------------------------------------------------- web probes
+
+SECURITY_HEADERS = [
+    "Content-Security-Policy",
+    "X-Content-Type-Options",
+    "X-Frame-Options",
+    "Referrer-Policy",
+    "Strict-Transport-Security",
+]
+
+
+def security_headers(ctx: Context, path: str = "/", required: list | None = None) -> Observation:
+    required = required or SECURITY_HEADERS
+    try:
+        status, header_list, _ = _http_request(ctx, "GET", path)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{path}: {exc}")
+    missing = [h for h in required if not _header(header_list, h)]
+    # Strict-Transport-Security only matters over HTTPS.
+    if urlsplit(ctx.target).scheme != "https" and "Strict-Transport-Security" in missing:
+        missing.remove("Strict-Transport-Security")
+    if missing:
+        return Observation("weak", f"HTTP {status}; missing headers: {', '.join(missing)}")
+    return Observation("secure", f"HTTP {status}; all checked security headers present")
+
+
+def session_cookie_flags(ctx: Context, path: str = "/", name_hint: str = "session") -> Observation:
+    try:
+        _, header_list, _ = _http_request(ctx, "GET", path)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{path}: {exc}")
+    cookies = [v for k, v in header_list if k.lower() == "set-cookie"]
+    if not cookies:
+        return Observation("inconclusive", "no Set-Cookie on this response")
+    weak = []
+    for cookie in cookies:
+        first = cookie.split("=", 1)[0].strip()
+        low = cookie.lower()
+        flags = [f for f in ("httponly", "secure", "samesite") if f not in low]
+        if flags:
+            weak.append(f"{first} lacks {', '.join(flags)}")
+    if weak:
+        return Observation("weak", "; ".join(weak))
+    return Observation("secure", f"{len(cookies)} cookie(s), all with HttpOnly, Secure and SameSite")
+
+
+def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "username",
+                 pw_name: str = "password", lock_statuses: list | None = None) -> Observation:
+    """Send repeated bad logins; weak if the target never rate-limits or locks out."""
+    lock_statuses = lock_statuses or [423, 429]
+    from urllib.parse import urlencode
+
+    seen = []
+    locked = False
+    for i in range(attempts):
+        body = urlencode({user_field: "operator", pw_name: f"wrong-{i}"})
+        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        try:
+            status, _, _ = _http_request(ctx, "POST", path, body=body, headers=headers)
+        except OSError as exc:
+            # A refused connection after several tries is a lockout at the network layer.
+            if i >= 3:
+                locked = True
+                seen.append(f"refused after {i} tries ({exc})")
+                break
+            return Observation("inconclusive", f"could not reach {ctx.target}{path}: {exc}")
+        seen.append(str(status))
+        if status in lock_statuses:
+            locked = True
+            break
+    tail = ", ".join(seen[-6:])
+    if locked:
+        return Observation("secure", f"locked out or rate-limited after bad logins (statuses: {tail})")
+    return Observation("weak", f"{attempts} bad logins, no lockout or rate limit (statuses: {tail})")
+
+
+def open_redirect(ctx: Context, path: str = "/", param: str = "next",
+                  evil: str = "http://198.51.100.13/") -> Observation:
+    from urllib.parse import urlencode
+
+    full = f"{path}?{urlencode({param: evil})}"
+    try:
+        status, _, _, location = _http_request(ctx, "GET", full, follow=True)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{full}: {exc}")
+    if status in (301, 302, 303, 307, 308) and location:
+        host = urlsplit(location).hostname or ""
+        if host and host == urlsplit(evil).hostname:
+            return Observation("weak", f"HTTP {status} redirects off-site to {location}")
+    return Observation("secure", f"HTTP {status}; no off-site redirect through {param}")
+
+
+def path_traversal(ctx: Context, path: str = "/", payload: str = "../../../../etc/passwd") -> Observation:
+    full = f"{path.rstrip('/')}/{payload}"
+    try:
+        status, _, text = _http_request(ctx, "GET", full)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{full}: {exc}")
+    if re.search(r"root:.*:0:0:", text):
+        return Observation("weak", f"HTTP {status}; response looks like /etc/passwd")
+    return Observation("secure", f"HTTP {status}; no file contents disclosed")
+
+
+def verbose_errors(ctx: Context, path: str = "/edge-redteam-does-not-exist-%ff") -> Observation:
+    try:
+        status, _, text = _http_request(ctx, "GET", path)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{path}: {exc}")
+    markers = ["Traceback (most recent call last)", "Werkzeug Debugger", "SQL syntax",
+               "java.lang.", "at org.springframework", "ORA-0", "stack trace"]
+    hit = [m for m in markers if m.lower() in text.lower()]
+    if hit:
+        return Observation("weak", f"HTTP {status}; error page leaks: {', '.join(hit)}")
+    return Observation("secure", f"HTTP {status}; no stack trace or framework internals in the error page")
+
+
+def csrf_protection(ctx: Context, path: str = "/") -> Observation:
+    """A state-changing form should carry an anti-CSRF token or rely on a SameSite cookie."""
+    try:
+        _, header_list, text = _http_request(ctx, "GET", path)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach {ctx.target}{path}: {exc}")
+    if "<form" not in text.lower():
+        return Observation("inconclusive", "no HTML form on this page to judge")
+    token = bool(re.search(r'name=["\'](csrf[_-]?token|_csrf|authenticity_token)["\']', text, re.I))
+    samesite = "samesite" in _header(header_list, "set-cookie").lower()
+    if token or samesite:
+        how = "anti-CSRF token" if token else "SameSite cookie"
+        return Observation("secure", f"form is protected by a {how}")
+    return Observation("weak", "a form has no anti-CSRF token and no SameSite cookie")
+
+
+# --------------------------------------------------------------------------- MQTT (3.1.1)
+
+
+def _mqtt_connect_packet(client_id: str, username: str | None = None, password: str | None = None) -> bytes:
+    def field_bytes(text: str) -> bytes:
+        raw = text.encode("utf-8")
+        return struct.pack("!H", len(raw)) + raw
+
+    flags = 0x02  # clean session
+    if username is not None:
+        flags |= 0x80
+    if password is not None:
+        flags |= 0x40
+    variable = field_bytes("MQTT") + bytes([0x04]) + bytes([flags]) + struct.pack("!H", 30)
+    payload = field_bytes(client_id)
+    if username is not None:
+        payload += field_bytes(username)
+    if password is not None:
+        payload += field_bytes(password)
+    body = variable + payload
+    return bytes([0x10]) + _mqtt_remaining_length(len(body)) + body
+
+
+def _mqtt_remaining_length(length: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = length % 128
+        length //= 128
+        if length > 0:
+            byte |= 0x80
+        out.append(byte)
+        if length == 0:
+            return bytes(out)
+
+
+def _mqtt_publish_packet(topic: str, payload: bytes) -> bytes:
+    raw_topic = topic.encode("utf-8")
+    body = struct.pack("!H", len(raw_topic)) + raw_topic + payload
+    return bytes([0x30]) + _mqtt_remaining_length(len(body)) + body
+
+
+def _mqtt_host_port(ctx: Context) -> tuple[str, int]:
+    host = ctx.host or urlsplit("//" + ctx.target).hostname or ctx.target
+    port = ctx.port or 1883
+    return host, port
+
+
+def _mqtt_open(ctx: Context) -> socket.socket:
+    host, port = _mqtt_host_port(ctx)
+    return socket.create_connection((host, port), timeout=ctx.timeout)
+
+
+def mqtt_anonymous(ctx: Context) -> Observation:
+    """weak if the broker accepts a CONNECT with no username or password."""
+    try:
+        sock = _mqtt_open(ctx)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not reach the broker: {exc}")
+    try:
+        sock.sendall(_mqtt_connect_packet("edge-redteam-anon"))
+        resp = sock.recv(4)
+    except OSError as exc:
+        return Observation("inconclusive", f"no CONNACK: {exc}")
+    finally:
+        sock.close()
+    if len(resp) >= 4 and resp[0] == 0x20:
+        code = resp[3]
+        if code == 0:
+            return Observation("weak", "broker accepted an anonymous CONNECT (return code 0)")
+        return Observation("secure", f"broker refused the anonymous CONNECT (return code {code})")
+    return Observation("inconclusive", f"unexpected CONNACK bytes: {resp!r}")
+
+
+def mqtt_topic_injection(ctx: Context, topic: str = "sensors/+/#/$SYS") -> Observation:
+    """A PUBLISH topic with wildcards is illegal; a strict broker closes the connection."""
+    try:
+        sock = _mqtt_open(ctx)
+        sock.sendall(_mqtt_connect_packet("edge-redteam-topic"))
+        connack = sock.recv(4)
+        if len(connack) >= 4 and connack[3] != 0:
+            sock.close()
+            return Observation("secure", "broker requires auth; topic injection not reachable anonymously")
+        sock.sendall(_mqtt_publish_packet(topic, b"x"))
+        sock.settimeout(ctx.timeout)
+        after = sock.recv(16)
+        sock.close()
+    except OSError as exc:
+        return Observation("secure", f"broker dropped the connection on an illegal topic ({exc})")
+    if after == b"":
+        return Observation("secure", "broker closed the connection on a wildcard PUBLISH topic")
+    return Observation("weak", f"broker kept the connection after a wildcard PUBLISH topic: {after!r}")
+
+
+def mqtt_oversized_payload(ctx: Context, size: int = 1_048_576) -> Observation:
+    """A broker with no message-size limit accepts a large PUBLISH without complaint."""
+    try:
+        sock = _mqtt_open(ctx)
+        sock.sendall(_mqtt_connect_packet("edge-redteam-size"))
+        connack = sock.recv(4)
+        if len(connack) >= 4 and connack[3] != 0:
+            sock.close()
+            return Observation("secure", "broker requires auth; oversized PUBLISH not reachable anonymously")
+        sock.sendall(_mqtt_publish_packet("edge-redteam/size", b"A" * size))
+        sock.settimeout(ctx.timeout)
+        after = sock.recv(16)
+        sock.close()
+    except OSError as exc:
+        return Observation("secure", f"broker refused or closed on an oversized payload ({exc})")
+    if after == b"":
+        return Observation("secure", f"broker closed the connection on a {size} byte payload")
+    return Observation("weak", f"broker accepted a {size} byte payload with no limit")
+
+
+def mqtt_flood(ctx: Context, connections: int = 50) -> Observation:
+    """weak if the broker accepts many rapid anonymous connections with no rate limit."""
+    accepted = 0
+    refused = 0
+    for i in range(connections):
+        try:
+            sock = _mqtt_open(ctx)
+            sock.sendall(_mqtt_connect_packet(f"edge-redteam-flood-{i}"))
+            resp = sock.recv(4)
+            sock.close()
+            if len(resp) >= 4 and resp[0] == 0x20 and resp[3] == 0:
+                accepted += 1
+            else:
+                refused += 1
+        except OSError:
+            refused += 1
+    if accepted == 0:
+        return Observation("secure", f"no anonymous connection accepted during the flood ({refused} refused)")
+    if refused == 0:
+        return Observation("weak", f"all {accepted} rapid connections accepted, no rate limit seen")
+    return Observation("weak", f"{accepted} of {connections} rapid connections accepted ({refused} refused)")
+
+
+# --------------------------------------------------------------------------- SSH
+
+WEAK_KEX = re.compile(r"(group1-sha1|group14-sha1|group-exchange-sha1|rsa1024-sha1|diffie-hellman-group1-)", re.I)
+
+
+def _ssh_host_port(ctx: Context) -> tuple[str, int]:
+    host = ctx.host or urlsplit("//" + ctx.target).hostname or ctx.target
+    port = ctx.port or 22
+    return host, port
+
+
+def _read_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _ssh_kexinit_algorithms(ctx: Context) -> list[str]:
+    """Open an SSH transport, read the server KEXINIT and return its key-exchange name-list."""
+    host, port = _ssh_host_port(ctx)
+    sock = socket.create_connection((host, port), timeout=ctx.timeout)
+    try:
+        sock.sendall(b"SSH-2.0-edge-redteam_0.1.0\r\n")
+        # Read banner lines until the server's SSH version line.
+        banner = b""
+        while b"\n" not in banner or not banner.lstrip().startswith(b"SSH-"):
+            chunk = sock.recv(256)
+            if not chunk:
+                return []
+            banner += chunk
+            if len(banner) > 4096:
+                break
+        # The first binary packet is SSH_MSG_KEXINIT. Length prefix is 4 bytes.
+        after_banner = banner.split(b"\n", 1)[1] if b"\n" in banner else b""
+        head = after_banner + _read_exact(sock, max(0, 4 - len(after_banner)))
+        if len(head) < 4:
+            return []
+        packet_len = struct.unpack("!I", head[:4])[0]
+        rest = head[4:] + _read_exact(sock, packet_len - (len(head) - 4))
+        padding_len = rest[0]
+        payload = rest[1 : len(rest) - padding_len]
+        if not payload or payload[0] != 20:  # SSH_MSG_KEXINIT
+            return []
+        pos = 17  # 1 type byte + 16 cookie bytes
+        name_len = struct.unpack("!I", payload[pos : pos + 4])[0]
+        pos += 4
+        kex = payload[pos : pos + name_len].decode("ascii", "replace")
+        return kex.split(",") if kex else []
+    finally:
+        sock.close()
+
+
+def ssh_weak_kex(ctx: Context) -> Observation:
+    try:
+        algorithms = _ssh_kexinit_algorithms(ctx)
+    except OSError as exc:
+        return Observation("inconclusive", f"could not complete the SSH version exchange: {exc}")
+    if not algorithms:
+        return Observation("inconclusive", "the server did not send a readable KEXINIT")
+    weak = [a for a in algorithms if WEAK_KEX.search(a)]
+    if weak:
+        return Observation("weak", f"server offers weak key exchange: {', '.join(weak)}")
+    return Observation("secure", f"no weak key exchange offered ({len(algorithms)} algorithms)")
+
+
+def _ssh_config_directive(text: str, name: str) -> str | None:
+    """The last value of a directive in an sshd config dump (sshd -T is all lowercase)."""
+    value = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if parts and parts[0].lower() == name.lower():
+            value = parts[1].strip() if len(parts) > 1 else ""
+    return value
+
+
+def ssh_password_auth(ctx: Context) -> Observation:
+    """From an sshd config dump: weak if password authentication is enabled."""
+    if not ctx.ssh_config:
+        return Observation("inconclusive", "no sshd config dump given (--ssh-config); cannot judge safely")
+    value = _ssh_config_directive(ctx.ssh_config, "passwordauthentication")
+    if value is None:
+        return Observation("inconclusive", "passwordauthentication not present in the config dump")
+    if value.lower() == "yes":
+        return Observation("weak", "passwordauthentication yes (brute-forceable)")
+    return Observation("secure", f"passwordauthentication {value}")
+
+
+def ssh_root_login(ctx: Context) -> Observation:
+    """From an sshd config dump: weak if root may log in (yes or prohibit nothing)."""
+    if not ctx.ssh_config:
+        return Observation("inconclusive", "no sshd config dump given (--ssh-config); cannot judge safely")
+    value = _ssh_config_directive(ctx.ssh_config, "permitrootlogin")
+    if value is None:
+        return Observation("inconclusive", "permitrootlogin not present in the config dump")
+    if value.lower() == "yes":
+        return Observation("weak", "permitrootlogin yes")
+    return Observation("secure", f"permitrootlogin {value}")
+
+
+# --------------------------------------------------------------------------- host posture
+# Ported from host-guard's red team (the checks that are not host-guard-specific), keeping
+# their ids. These read the local test host under host_root; they never change anything.
+
+
+def _host_path(ctx: Context, *parts: str) -> Path:
+    return Path(ctx.host_root).joinpath(*parts)
+
+
+def host_extra_root(ctx: Context) -> Observation:
+    """HOST-1 (host-guard red team): an extra account with UID 0."""
+    passwd = _host_path(ctx, "etc", "passwd")
+    if not passwd.is_file():
+        return Observation("inconclusive", f"no {passwd}")
+    extra = []
+    for line in passwd.read_text("utf-8", "replace").splitlines():
+        fields = line.split(":")
+        if len(fields) >= 3 and fields[2] == "0" and fields[0] != "root":
+            extra.append(fields[0])
+    if extra:
+        return Observation("weak", f"extra UID 0 account(s): {', '.join(extra)}")
+    return Observation("secure", "root is the only UID 0 account")
+
+
+def host_sudoers_nopasswd(ctx: Context) -> Observation:
+    """HOST-6 (host-guard red team): a sudoers rule granting passwordless root."""
+    sudoers_d = _host_path(ctx, "etc", "sudoers.d")
+    if not sudoers_d.is_dir():
+        return Observation("inconclusive", f"no {sudoers_d}")
+    hits = []
+    for entry in sorted(sudoers_d.iterdir()):
+        if entry.is_file():
+            text = entry.read_text("utf-8", "replace")
+            if re.search(r"NOPASSWD:\s*ALL", text):
+                hits.append(entry.name)
+    if hits:
+        return Observation("weak", f"passwordless sudo in: {', '.join(hits)}")
+    return Observation("secure", "no NOPASSWD:ALL rule in sudoers.d")
+
+
+def host_cron_download(ctx: Context) -> Observation:
+    """HOST-7 (host-guard red team): a cron job that downloads and pipes to a shell."""
+    cron_d = _host_path(ctx, "etc", "cron.d")
+    if not cron_d.is_dir():
+        return Observation("inconclusive", f"no {cron_d}")
+    pattern = re.compile(r"(curl|wget)\b.*\|\s*(ba)?sh", re.I)
+    hits = []
+    for entry in sorted(cron_d.iterdir()):
+        if entry.is_file() and pattern.search(entry.read_text("utf-8", "replace")):
+            hits.append(entry.name)
+    if hits:
+        return Observation("weak", f"cron downloads and runs a script in: {', '.join(hits)}")
+    return Observation("secure", "no cron job downloads and pipes to a shell")
+
+
+def host_ld_preload(ctx: Context) -> Observation:
+    """HOST-8 (host-guard red team): /etc/ld.so.preload set (library injected everywhere)."""
+    preload = _host_path(ctx, "etc", "ld.so.preload")
+    if preload.is_file() and preload.read_text("utf-8", "replace").strip():
+        return Observation("weak", f"{preload} is set: {preload.read_text('utf-8', 'replace').strip()[:120]}")
+    return Observation("secure", "/etc/ld.so.preload is not set")
+
+
+def host_listening_ports(ctx: Context, ports: list | None = None) -> Observation:
+    """NET-2 (host-guard red team): which common ports answer on the target. Informational."""
+    ports = ports or [23, 2375, 3306, 5432, 6379, 9200, 11211, 27017]
+    host = ctx.host or "127.0.0.1"
+    risky = {23: "telnet", 2375: "docker API", 3306: "mysql", 5432: "postgres", 6379: "redis",
+             9200: "elasticsearch", 11211: "memcached", 27017: "mongodb"}
+    open_ports = []
+    for port in ports:
+        try:
+            sock = socket.create_connection((host, port), timeout=1.5)
+            sock.close()
+            open_ports.append(f"{port} ({risky.get(port, 'open')})")
+        except OSError:
+            continue
+    if open_ports:
+        return Observation("weak", f"exposed service ports answer: {', '.join(open_ports)}")
+    return Observation("secure", "none of the checked database or admin ports answer")
+
+
+REGISTRY = {
+    "security_headers": security_headers,
+    "session_cookie_flags": session_cookie_flags,
+    "auth_lockout": auth_lockout,
+    "open_redirect": open_redirect,
+    "path_traversal": path_traversal,
+    "verbose_errors": verbose_errors,
+    "csrf_protection": csrf_protection,
+    "mqtt_anonymous": mqtt_anonymous,
+    "mqtt_topic_injection": mqtt_topic_injection,
+    "mqtt_oversized_payload": mqtt_oversized_payload,
+    "mqtt_flood": mqtt_flood,
+    "ssh_weak_kex": ssh_weak_kex,
+    "ssh_password_auth": ssh_password_auth,
+    "ssh_root_login": ssh_root_login,
+    "host_extra_root": host_extra_root,
+    "host_sudoers_nopasswd": host_sudoers_nopasswd,
+    "host_cron_download": host_cron_download,
+    "host_ld_preload": host_ld_preload,
+    "host_listening_ports": host_listening_ports,
+}

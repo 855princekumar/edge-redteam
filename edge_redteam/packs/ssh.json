@@ -1,0 +1,47 @@
+{
+  "pack": "ssh",
+  "version": "0.1.0",
+  "description": "SSH server checks. Weak key exchange is read live from the KEXINIT; password auth and root login are read from an sshd config dump (--ssh-config), which is the safe way to judge them without guessing credentials.",
+  "attacks": [
+    {
+      "id": "SSH-WEAK-KEX",
+      "technique": "T1557",
+      "target": "ssh",
+      "description": "The server offers no weak key-exchange algorithm",
+      "steps": [
+        "do the SSH version exchange",
+        "read the server KEXINIT and parse its key-exchange name-list",
+        "flag SHA-1 or group1 key exchange"
+      ],
+      "probe": "ssh_weak_kex",
+      "args": {},
+      "expect": "stopped"
+    },
+    {
+      "id": "SSH-PASSWORD-AUTH",
+      "technique": "T1110.001",
+      "target": "ssh",
+      "description": "Password authentication is disabled (keys only)",
+      "steps": [
+        "read the sshd config dump given with --ssh-config",
+        "flag passwordauthentication yes"
+      ],
+      "probe": "ssh_password_auth",
+      "args": {},
+      "expect": "stopped"
+    },
+    {
+      "id": "SSH-ROOT-LOGIN",
+      "technique": "T1078.003",
+      "target": "ssh",
+      "description": "Root login over SSH is not permitted",
+      "steps": [
+        "read the sshd config dump given with --ssh-config",
+        "flag permitrootlogin yes"
+      ],
+      "probe": "ssh_root_login",
+      "args": {},
+      "expect": "stopped"
+    }
+  ]
+}

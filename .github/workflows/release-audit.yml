@@ -1,0 +1,54 @@
+name: Release audit gate (reusable)
+
+# Reusable release gate. A product repository calls it from its release workflow with the
+# version being released. It passes only when docs/audits/X.Y.Z.md exists in the caller repo
+# and contains the exact line "Open confirmed findings: 0". This mirrors host-guard's gate.
+#
+#   jobs:
+#     audit-gate:
+#       uses: edge-redteam/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
+#       with:
+#         version: ${{ github.ref_name }}      # a tag like v1.2.3, or a bare version
+#         audits_dir: docs/audits              # optional
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "The version to check (a tag like v1.2.3, or a bare X.Y.Z)"
+        required: true
+        type: string
+      audits_dir:
+        description: "The audits directory in the caller repository"
+        required: false
+        type: string
+        default: "docs/audits"
+      edge_redteam_ref:
+        description: "The edge-redteam tag or ref to take the gate script from"
+        required: false
+        type: string
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  audit-gate:
+    name: Audit report has zero open findings
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the caller repository
+        uses: actions/checkout@v4
+      - name: Check out edge-redteam for the gate script
+        uses: actions/checkout@v4
+        with:
+          repository: edge-redteam/edge-redteam
+          ref: ${{ inputs.edge_redteam_ref }}
+          path: _edge-redteam
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the audit report
+        run: python _edge-redteam/scripts/audit_gate.py "${{ inputs.version }}" "${{ inputs.audits_dir }}"

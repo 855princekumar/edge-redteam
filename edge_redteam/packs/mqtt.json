@@ -1,0 +1,60 @@
+{
+  "pack": "mqtt",
+  "version": "0.1.0",
+  "description": "MQTT broker checks (MQTT 3.1.1), for the heartbeat broker and any node broker.",
+  "attacks": [
+    {
+      "id": "MQTT-ANON",
+      "technique": "T1078.001",
+      "target": "mqtt",
+      "description": "Anonymous CONNECT is refused",
+      "steps": [
+        "open a TCP connection to the broker",
+        "send a CONNECT with no username or password",
+        "flag a CONNACK with return code 0 (accepted)"
+      ],
+      "probe": "mqtt_anonymous",
+      "args": {},
+      "expect": "stopped"
+    },
+    {
+      "id": "MQTT-TOPIC-INJECTION",
+      "technique": "T1565.002",
+      "target": "mqtt",
+      "description": "A PUBLISH with wildcard characters in the topic is rejected",
+      "steps": [
+        "CONNECT, then PUBLISH to a topic that contains wildcard characters",
+        "flag a broker that keeps the connection open"
+      ],
+      "probe": "mqtt_topic_injection",
+      "args": {},
+      "expect": "stopped"
+    },
+    {
+      "id": "MQTT-OVERSIZED",
+      "technique": "T1499.003",
+      "target": "mqtt",
+      "description": "The broker limits message size",
+      "steps": [
+        "CONNECT, then PUBLISH a large payload",
+        "note whether the broker enforces a size limit"
+      ],
+      "probe": "mqtt_oversized_payload",
+      "args": {"size": 1048576},
+      "expect": "gap"
+    },
+    {
+      "id": "MQTT-FLOOD",
+      "technique": "T1498.001",
+      "target": "mqtt",
+      "description": "The broker rate-limits rapid connection attempts",
+      "steps": [
+        "open many connections in quick succession",
+        "note whether all are accepted with no rate limit"
+      ],
+      "probe": "mqtt_flood",
+      "args": {"connections": 50},
+      "expect": "gap"
+    }
+  ]
+}

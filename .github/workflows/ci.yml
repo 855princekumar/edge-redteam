@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install pytest
+      - run: pip install -e .
+      - run: python -m pytest -q
+
+  selftest:
+    name: Self-test (runner against a local target)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Pack loader and refusal of a non-local target
+        run: |
+          python -m edge_redteam list
+          if python -m edge_redteam run web --target http://example.com/ ; then
+            echo "a non-local target was not refused"; exit 1
+          fi
+          echo "non-local target refused as expected"
+      - name: Run the web pack against a disposable local server
+        run: |
+          python -m http.server 8080 >/dev/null 2>&1 &
+          sleep 2
+          # The plain http.server has no defenses, so attacks are expected to find gaps; we
+          # only assert the runner itself runs and writes reports (exit code may be non-zero).
+          python -m edge_redteam run web --target http://127.0.0.1:8080 --out report/ || true
+          test -f report/report.json
+          test -f report/report.md
+      - name: The release audit gate
+        run: python -m edge_redteam audit-gate --version "$(cat VERSION)" --dir docs/audits
+
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check .
+
+  bandit:
+    name: Static security scan (bandit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install bandit
+      - run: bandit -r edge_redteam
+
+  gitleaks:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

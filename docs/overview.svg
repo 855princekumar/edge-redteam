@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="edge-redteam overview infographic">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font-size: 24px; font-weight: 700; fill: #0f172a; }
+      .sub { font-size: 14px; fill: #475569; }
+      .box { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1.5; }
+      .repo { fill: #f1f5f9; stroke: #94a3b8; stroke-width: 1.5; }
+      .repoName { font-size: 14px; font-weight: 600; fill: #0f172a; }
+      .repoNote { font-size: 11px; fill: #64748b; }
+      .hub { fill: #ecfeff; stroke: #0e7490; stroke-width: 2; }
+      .hubTitle { font-size: 17px; font-weight: 700; fill: #0e7490; }
+      .pill { fill: #ffffff; stroke: #0e7490; stroke-width: 1.3; }
+      .pillText { font-size: 12.5px; font-weight: 600; fill: #155e75; }
+      .pillSub { font-size: 10.5px; fill: #64748b; }
+      .good { fill: #ecfdf5; stroke: #059669; stroke-width: 1.8; }
+      .goodText { font-size: 13px; font-weight: 700; fill: #047857; }
+      .bad { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.8; }
+      .badText { font-size: 13px; font-weight: 700; fill: #b91c1c; }
+      .edge { font-size: 11px; fill: #475569; }
+      .foot { font-size: 12.5px; font-weight: 600; fill: #475569; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="960" height="520" fill="#f8fafc"/>
+  <text x="40" y="46" class="title">edge-redteam</text>
+  <text x="40" y="70" class="sub">Shared security testing for the edge ecosystem. Runs only in CI and on disposable test machines, never in production.</text>
+
+  <!-- Product repositories -->
+  <text x="40" y="112" class="sub" font-weight="700" fill="#334155">Product repositories</text>
+  <g>
+    <rect class="repo" x="40" y="126" width="230" height="52" rx="8"/>
+    <text x="54" y="150" class="repoName">host-guard</text>
+    <text x="54" y="168" class="repoNote">server security guard, own DAST, pinned</text>
+
+    <rect class="repo" x="40" y="186" width="230" height="52" rx="8"/>
+    <text x="54" y="210" class="repoName">EdgeShell</text>
+    <text x="54" y="228" class="repoNote">fleet manager, own DAST, pinned</text>
+
+    <rect class="repo" x="40" y="246" width="230" height="52" rx="8"/>
+    <text x="54" y="270" class="repoName">SenseHive</text>
+    <text x="54" y="288" class="repoNote">MQTT heartbeat, own DAST, pinned</text>
+
+    <rect class="repo" x="40" y="306" width="230" height="52" rx="8"/>
+    <text x="54" y="330" class="repoName">edge-intelligence</text>
+    <text x="54" y="348" class="repoNote">analytics, own DAST, pinned</text>
+
+    <rect class="repo" x="40" y="366" width="230" height="52" rx="8"/>
+    <text x="54" y="390" class="repoName">StreamBridge</text>
+    <text x="54" y="408" class="repoNote">camera relay, own DAST, pinned</text>
+  </g>
+
+  <!-- Arrow: pin by version -->
+  <line x1="272" y1="272" x2="372" y2="272" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="278" y="262" class="edge">pin by version</text>
+
+  <!-- edge-redteam hub -->
+  <rect class="hub" x="374" y="150" width="300" height="244" rx="14"/>
+  <text x="394" y="182" class="hubTitle">edge-redteam</text>
+
+  <rect class="pill" x="394" y="196" width="260" height="52" rx="8"/>
+  <text x="408" y="218" class="pillText">Attack packs</text>
+  <text x="408" y="236" class="pillSub">web, mqtt, ssh, host (MITRE ATT&amp;CK mapped)</text>
+
+  <rect class="pill" x="394" y="256" width="260" height="48" rx="8"/>
+  <text x="408" y="278" class="pillText">Shared OWASP ZAP baseline</text>
+  <text x="408" y="295" class="pillSub">one reusable workflow for every web app</text>
+
+  <rect class="pill" x="394" y="312" width="260" height="48" rx="8"/>
+  <text x="408" y="334" class="pillText">Release audit gate</text>
+  <text x="408" y="351" class="pillSub">needs an audit with zero open findings</text>
+
+  <!-- Arrow to outcomes -->
+  <line x1="674" y1="272" x2="766" y2="222" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="674" y1="300" x2="766" y2="350" stroke="#475569" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <rect class="good" x="768" y="190" width="152" height="64" rx="10"/>
+  <text x="786" y="218" class="goodText">Publish</text>
+  <text x="786" y="238" class="repoNote">all attacks stopped</text>
+  <text x="786" y="252" class="repoNote">or detected</text>
+
+  <rect class="bad" x="768" y="318" width="152" height="64" rx="10"/>
+  <text x="786" y="346" class="badText">Release blocked</text>
+  <text x="786" y="366" class="repoNote">any failed defense</text>
+  <text x="786" y="380" class="repoNote">or missing audit</text>
+
+  <!-- Footer rule -->
+  <rect x="40" y="446" width="880" height="44" rx="8" fill="#0f172a"/>
+  <text x="60" y="473" class="foot" fill="#e2e8f0">Rule: attack tools never ship to a production server. A new edge-redteam version changes nothing until a repository moves its pin.</text>
+</svg>

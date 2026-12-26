@@ -1,0 +1,66 @@
+name: ZAP baseline (reusable)
+
+# Reusable OWASP ZAP baseline passive scan for any web app in the ecosystem.
+# A product repository calls it with its running test target URL and, optionally, its own
+# rules file, which is layered on top of the shared baseline. The caller must start the
+# target first and must only ever point this at a disposable test instance.
+#
+#   jobs:
+#     dast:
+#       uses: edge-redteam/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
+#       with:
+#         target_url: http://127.0.0.1:8080
+#         rules_file: ci/zap-rules.conf   # optional
+
+on:
+  workflow_call:
+    inputs:
+      target_url:
+        description: "URL of the running disposable test target"
+        required: true
+        type: string
+      rules_file:
+        description: "Optional path (in the caller repo) to extra ZAP rules, layered on the shared baseline"
+        required: false
+        type: string
+        default: ""
+      edge_redteam_ref:
+        description: "The edge-redteam tag or ref to take the shared baseline from"
+        required: false
+        type: string
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+jobs:
+  zap-baseline:
+    name: ZAP baseline passive scan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the caller repository
+        uses: actions/checkout@v4
+      - name: Check out edge-redteam for the shared baseline
+        uses: actions/checkout@v4
+        with:
+          repository: edge-redteam/edge-redteam
+          ref: ${{ inputs.edge_redteam_ref }}
+          path: _edge-redteam
+      - name: Build the effective rules file (shared baseline plus any caller rules)
+        run: |
+          cp _edge-redteam/zap/baseline.conf .zap-rules.conf
+          if [ -n "${{ inputs.rules_file }}" ] && [ -f "${{ inputs.rules_file }}" ]; then
+            echo "# ---- caller rules: ${{ inputs.rules_file }} ----" >> .zap-rules.conf
+            cat "${{ inputs.rules_file }}" >> .zap-rules.conf
+          fi
+          echo "effective rules:"; cat .zap-rules.conf
+      - name: ZAP baseline scan
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: ${{ inputs.target_url }}
+          rules_file_name: .zap-rules.conf
+          allow_issue_writing: false
+          fail_action: true
+          cmd_options: "-I"
