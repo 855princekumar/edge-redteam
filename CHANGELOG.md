@@ -26,6 +26,8 @@ All notable changes to edge-redteam are recorded here. The format follows
 - `zap-baseline.yml` can start the app itself (`setup_command`, `start_command`, `health_url`).
   In 0.1.0 it could not reach a target started in another job.
 - The example workflow uses the reusable workflows and a profile.
+- The ZAP baseline action moves from 0.12.0 to 0.15.0 (pinned by commit). 0.12.0 uploads its report
+  with a retired GitHub artifact API, which now fails the job even when the scan passes.
 
 ### Security
 
