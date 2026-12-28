@@ -38,6 +38,14 @@ All notable changes to edge-redteam are recorded here. The format follows
 - The audit gate's failure message no longer points to a `docs/RELEASING.md` most repositories
   do not have.
 
+### Added (web)
+
+- `auth_lockout` (WEB-AUTH-LOCKOUT) takes `body_format` ("form" or "json") and `headers`, so it can
+  reach sign-in endpoints that accept only JSON or require a custom header before the password
+  check. When every try is refused before a password check (400, 403, 404, 405, 415) the result
+  is now `error` with a hint, instead of a false "no lockout". Found while wiring StreamBridge and
+  SenseHive.
+
 ### Added (mqtt)
 
 - An optional throwaway test login for the mqtt pack (`EDGE_REDTEAM_MQTT_USERNAME`,

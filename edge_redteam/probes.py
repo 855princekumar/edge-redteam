@@ -13,12 +13,15 @@ small, and is meant for a disposable test target only. The runner enforces that 
 from __future__ import annotations
 
 import http.client
+import json
 import re
 import socket
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from . import __version__
 
 HTTP_TIMEOUT = 8.0
 
@@ -58,7 +61,7 @@ def _http_request(ctx: Context, method: str, path: str, body: str | None = None,
         conn = http.client.HTTPSConnection(host, port, timeout=ctx.timeout)
     else:
         conn = http.client.HTTPConnection(host, port, timeout=ctx.timeout)
-    hdrs = {"User-Agent": "edge-redteam/0.1.0", "Connection": "close"}
+    hdrs = {"User-Agent": f"edge-redteam/{__version__}", "Connection": "close"}
     if headers:
         hdrs.update(headers)
     try:
@@ -129,18 +132,31 @@ def session_cookie_flags(ctx: Context, path: str = "/", name_hint: str = "sessio
 
 
 def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "username",
-                 pw_name: str = "password", lock_statuses: list | None = None) -> Observation:
-    """Send repeated bad logins; weak if the target never rate-limits or locks out."""
-    lock_statuses = lock_statuses or [423, 429]
-    from urllib.parse import urlencode
+                 pw_name: str = "password", lock_statuses: list | None = None,
+                 body_format: str = "form", headers: dict | None = None) -> Observation:
+    """Send repeated bad logins; weak if the target never rate-limits or locks out.
 
+    body_format is "form" (urlencoded) or "json"; headers adds request headers the app needs
+    before it looks at a password (for example a custom anti-CSRF header). A reply that refuses
+    the request before the password check (400, 403, 415) makes the result inconclusive, not weak.
+    """
+    lock_statuses = lock_statuses or [423, 429]
+    if body_format not in ("form", "json"):
+        return Observation("inconclusive", f"unknown body_format {body_format!r}")
+    from urllib.parse import urlencode
     seen = []
     locked = False
     for i in range(attempts):
-        body = urlencode({user_field: "operator", pw_name: f"wrong-{i}"})
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        fields = {user_field: "operator", pw_name: f"wrong-{i}"}
+        if body_format == "json":
+            body = json.dumps(fields)
+            hdrs = {"Content-Type": "application/json"}
+        else:
+            body = urlencode(fields)
+            hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+        hdrs.update(headers or {})
         try:
-            status, _, _ = _http_request(ctx, "POST", path, body=body, headers=headers)
+            status, _, _ = _http_request(ctx, "POST", path, body=body, headers=hdrs)
         except OSError as exc:
             # A refused connection after several tries is a lockout at the network layer.
             if i >= 3:
@@ -155,6 +171,9 @@ def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "
     tail = ", ".join(seen[-6:])
     if locked:
         return Observation("secure", f"locked out or rate-limited after bad logins (statuses: {tail})")
+    if seen and all(s in ("400", "403", "404", "405", "415") for s in seen):
+        return Observation("inconclusive", f"every try was refused before a password check (statuses: {tail}); "
+                                           "set body_format, headers or path in the profile")
     return Observation("weak", f"{attempts} bad logins, no lockout or rate limit (statuses: {tail})")
 
 

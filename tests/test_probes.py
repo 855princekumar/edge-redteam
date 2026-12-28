@@ -106,3 +106,40 @@ def test_mqtt_refused_test_login_is_inconclusive_not_secure():
     assert _p._refused(ctx, 5, "topic injection").verdict == "inconclusive"
     ctx_anon = _p.Context(target="127.0.0.1:1")
     assert _p._refused(ctx_anon, 5, "topic injection").verdict == "secure"
+
+
+def test_auth_lockout_json_with_header_and_refused_form_is_inconclusive():
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from edge_redteam import probes as _p
+
+    tries = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.headers.get("X-Requested-With") != "app" or "json" not in self.headers.get("Content-Type", ""):
+                code = 403
+            else:
+                _json.loads(body)
+                tries["n"] += 1
+                code = 429 if tries["n"] > 3 else 401
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ctx = _p.Context(target=f"http://127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=2.0)
+        assert _p.auth_lockout(ctx, "/api/login", attempts=6).verdict == "inconclusive"
+        ok = _p.auth_lockout(ctx, "/api/login", attempts=6, body_format="json", headers={"X-Requested-With": "app"})
+        assert ok.verdict == "secure", ok.evidence
+    finally:
+        srv.shutdown()
