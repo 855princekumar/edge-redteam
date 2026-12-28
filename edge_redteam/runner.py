@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .probes import REGISTRY, Context, Observation
+from .profile import ProfileError, apply_profile, load_profile
 from .safety import TargetRefused, guard_target
 
 PACKS_DIR = Path(__file__).resolve().parent / "packs"
@@ -33,9 +34,10 @@ class Result:
     description: str
     probe: str
     expected: str
-    result: str  # stopped | detected | gap | failed | error
+    result: str  # stopped | detected | gap | failed | error | skipped
     evidence: str
     origin: str = ""
+    reason: str = ""
 
 
 def bundled_packs() -> dict:
@@ -100,6 +102,12 @@ def _classify(expected: str, observation: Observation) -> str:
 
 
 def run_attack(attack: dict, ctx: Context) -> Result:
+    if attack.get("skip"):
+        return Result(
+            id=attack["id"], technique=attack["technique"], target=attack.get("target", ""),
+            description=attack.get("description", ""), probe=attack["probe"], expected=attack["expect"],
+            result="skipped", evidence="not run", origin=attack.get("origin", ""), reason=attack["skip"],
+        )
     probe = REGISTRY[attack["probe"]]
     args = attack.get("args", {})
     try:
@@ -116,22 +124,23 @@ def run_attack(attack: dict, ctx: Context) -> Result:
         result=_classify(attack["expect"], observation),
         evidence=observation.evidence,
         origin=attack.get("origin", ""),
+        reason=attack.get("reason", ""),
     )
 
 
-def run_packs(pack_refs: list, ctx: Context) -> list:
-    results = []
+def run_packs(pack_refs: list, ctx: Context, profile: dict | None = None) -> list:
+    attacks = []
     for ref in pack_refs:
-        pack = load_pack(ref)
-        for attack in pack["attacks"]:
-            results.append(run_attack(attack, ctx))
-    return results
+        attacks.extend(load_pack(ref)["attacks"])
+    if profile:
+        attacks = apply_profile(attacks, profile)
+    return [run_attack(attack, ctx) for attack in attacks]
 
 
 # --------------------------------------------------------------------------- reporting
 
 ICON = {"stopped": "stopped", "detected": "detected", "gap": "gap",
-        "failed": "FAILED", "error": "error"}
+        "failed": "FAILED", "error": "error", "skipped": "skipped"}
 
 
 def _mitre_link(technique: str) -> str:
@@ -143,9 +152,9 @@ def _cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def to_markdown(results: list, target: str, seconds: float) -> str:
+def to_markdown(results: list, target: str, seconds: float, name: str = "") -> str:
     counts = {k: sum(r.result == k for r in results) for k in ICON}
-    lines = ["# edge-redteam report", ""]
+    lines = [f"# edge-redteam report{': ' + name if name else ''}", ""]
     lines.append(
         f"Run {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}, edge-redteam {__version__}, "
         f"{int(seconds // 60)} min {int(seconds % 60)} s against `{target}`."
@@ -157,6 +166,7 @@ def to_markdown(results: list, target: str, seconds: float) -> str:
     lines.append(f"| Known gaps (expected) | {counts['gap']} |")
     lines.append(f"| Failed defenses | {counts['failed']} |")
     lines.append(f"| Could not run (error) | {counts['error']} |")
+    lines.append(f"| Skipped by the profile | {counts['skipped']} |")
     lines.append("")
     by_pack: dict = {}
     for r in results:
@@ -164,22 +174,24 @@ def to_markdown(results: list, target: str, seconds: float) -> str:
     for pack, rows in by_pack.items():
         lines.append(f"## {pack}")
         lines.append("")
-        lines.append("| ID | ATT&CK | Attack | Expected | Result | Evidence |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| ID | ATT&CK | Attack | Expected | Result | Evidence | Reason (profile) |")
+        lines.append("|---|---|---|---|---|---|---|")
         for r in rows:
             lines.append(
                 f"| {r.id} | {_mitre_link(r.technique)} | {_cell(r.description)} | {r.expected} | "
-                f"{ICON[r.result]} | {_cell(r.evidence)} |"
+                f"{ICON[r.result]} | {_cell(r.evidence)} | {_cell(r.reason)} |"
             )
         lines.append("")
     return "\n".join(lines)
 
 
-def to_json(results: list, target: str, seconds: float) -> str:
+def to_json(results: list, target: str, seconds: float, name: str = "") -> str:
     counts = {k: sum(r.result == k for r in results) for k in ICON}
     doc = {
         "tool": "edge-redteam",
         "version": __version__,
+        "name": name,
+        "run_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "target": target,
         "seconds": round(seconds, 2),
         "counts": counts,
@@ -210,15 +222,27 @@ def _cmd_run(args) -> int:
         return 2
     ssh_config = Path(args.ssh_config).read_text("utf-8") if args.ssh_config else ""
     ctx = _context(args.target, args.host_root, ssh_config)
+    profile = None
+    if args.profile:
+        try:
+            profile = load_profile(args.profile)
+        except (ProfileError, OSError, ValueError) as exc:
+            print(f"edge-redteam: {exc}", file=sys.stderr)
+            return 2
+    name = args.name or (profile or {}).get("name", "")
     start = time.time()
-    results = run_packs(args.packs, ctx)
+    try:
+        results = run_packs(args.packs, ctx, profile)
+    except ProfileError as exc:
+        print(f"edge-redteam: {exc}", file=sys.stderr)
+        return 2
     seconds = time.time() - start
 
     out_dir = Path(args.out) if args.out else None
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
-    json_text = to_json(results, args.target, seconds)
-    md_text = to_markdown(results, args.target, seconds)
+    json_text = to_json(results, args.target, seconds, name)
+    md_text = to_markdown(results, args.target, seconds, name)
     if args.json:
         Path(args.json).write_text(json_text, "utf-8")
     if args.md:
@@ -234,6 +258,38 @@ def _cmd_run(args) -> int:
         print(f"edge-redteam: {errors} attack(s) could not run and --strict is set", file=sys.stderr)
         return 1
     return code
+
+
+def summarize(paths: list) -> dict:
+    """Add up report.json files (one per repository) into one table of real results."""
+    rows = []
+    for p in paths:
+        doc = json.loads(Path(p).read_text("utf-8"))
+        if doc.get("tool") != "edge-redteam":
+            raise ValueError(f"{p}: not an edge-redteam report")
+        c = doc.get("counts", {})
+        rows.append({
+            "name": doc.get("name") or Path(p).parent.name,
+            "version": doc.get("version", ""),
+            "run_at": doc.get("run_at", ""),
+            "attacks": len(doc.get("results", [])),
+            "held": c.get("stopped", 0) + c.get("detected", 0),
+            "gap": c.get("gap", 0),
+            "failed": c.get("failed", 0),
+            "error": c.get("error", 0),
+            "skipped": c.get("skipped", 0),
+        })
+    total = {k: sum(r[k] for r in rows) for k in ("attacks", "held", "gap", "failed", "error", "skipped")}
+    return {"tool": "edge-redteam", "version": __version__, "repositories": rows, "total": total}
+
+
+def _cmd_summarize(args) -> int:
+    doc = summarize(args.reports)
+    text = json.dumps(doc, indent=2)
+    if args.json:
+        Path(args.json).write_text(text, "utf-8")
+    print(text)
+    return 0
 
 
 def _cmd_audit_gate(args) -> int:
@@ -260,7 +316,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--json", help="write the JSON report to this path")
     run.add_argument("--md", help="write the Markdown report to this path")
     run.add_argument("--strict", action="store_true", help="also fail when an attack could not run")
+    run.add_argument("--profile", default="", help="a repository profile (JSON) that adapts the packs to one app")
+    run.add_argument("--name", default="", help="the name shown in the reports (default: the profile's name)")
     run.set_defaults(func=_cmd_run)
+
+    summ = sub.add_parser("summarize", help="add up several report.json files into one table")
+    summ.add_argument("reports", nargs="+", help="report.json files")
+    summ.add_argument("--json", help="write the summary to this path")
+    summ.set_defaults(func=_cmd_summarize)
 
     lst = sub.add_parser("list", help="list the bundled packs")
     lst.set_defaults(func=_cmd_list)

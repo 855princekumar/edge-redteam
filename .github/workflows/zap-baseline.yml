@@ -2,14 +2,17 @@ name: ZAP baseline (reusable)
 
 # Reusable OWASP ZAP baseline passive scan for any web app in the ecosystem.
 # A product repository calls it with its running test target URL and, optionally, its own
-# rules file, which is layered on top of the shared baseline. The caller must start the
-# target first and must only ever point this at a disposable test instance.
+# rules file, which is layered on top of the shared baseline. A target started in another job
+# is not reachable from this one, so pass start_command (and health_url) to start the
+# disposable instance here. Only ever point this at a disposable test instance.
 #
 #   jobs:
 #     dast:
 #       uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
 #       with:
 #         target_url: http://127.0.0.1:8080
+#         start_command: docker compose -f ci/compose.redteam.yml up -d --build
+#         health_url: http://127.0.0.1:8080/healthz
 #         rules_file: ci/zap-rules.conf   # optional
 
 on:
@@ -24,11 +27,26 @@ on:
         required: false
         type: string
         default: ""
+      setup_command:
+        description: "Optional command run before start_command"
+        required: false
+        type: string
+        default: ""
+      start_command:
+        description: "Command that starts the disposable app in this job (in the background)"
+        required: false
+        type: string
+        default: ""
+      health_url:
+        description: "Optional URL polled until it answers before scanning (up to 3 minutes)"
+        required: false
+        type: string
+        default: ""
       edge_redteam_ref:
         description: "The edge-redteam tag or ref to take the shared baseline from"
         required: false
         type: string
-        default: "v0.1.0"
+        default: "v0.2.0"
 
 permissions:
   contents: read
@@ -49,13 +67,31 @@ jobs:
           ref: ${{ inputs.edge_redteam_ref }}
           path: _edge-redteam
       - name: Build the effective rules file (shared baseline plus any caller rules)
+        env:
+          RULES_FILE: ${{ inputs.rules_file }}
         run: |
           cp _edge-redteam/zap/baseline.conf .zap-rules.conf
-          if [ -n "${{ inputs.rules_file }}" ] && [ -f "${{ inputs.rules_file }}" ]; then
-            echo "# ---- caller rules: ${{ inputs.rules_file }} ----" >> .zap-rules.conf
-            cat "${{ inputs.rules_file }}" >> .zap-rules.conf
+          if [ -n "$RULES_FILE" ] && [ -f "$RULES_FILE" ]; then
+            echo "# ---- caller rules: $RULES_FILE ----" >> .zap-rules.conf
+            cat "$RULES_FILE" >> .zap-rules.conf
           fi
           echo "effective rules:"; cat .zap-rules.conf
+      - name: Set up
+        if: inputs.setup_command != ''
+        run: ${{ inputs.setup_command }}
+      - name: Start the disposable app
+        if: inputs.start_command != ''
+        run: ${{ inputs.start_command }}
+      - name: Wait until it answers
+        if: inputs.health_url != ''
+        env:
+          HEALTH_URL: ${{ inputs.health_url }}
+        run: |
+          for i in $(seq 1 90); do
+            if curl -s -o /dev/null --max-time 3 "$HEALTH_URL"; then echo "up after $((i * 2)) s"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::the app did not answer at $HEALTH_URL within 3 minutes"; exit 1
       - name: ZAP baseline scan
         uses: zaproxy/action-baseline@66042c8e7e24680119199a017e5b0e8603bf4dae   # v0.12.0
         with:

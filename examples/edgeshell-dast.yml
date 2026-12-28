@@ -1,70 +1,48 @@
-# Example: how a product repository pins and calls edge-redteam.
+# Example: how a product repository pins and calls edge-redteam (0.2.0 and later).
 #
-# This is an illustrative workflow for a web app in the ecosystem (named here as a placeholder
-# "the fleet manager"). Copy it into the product repository's own .github/workflows/ and adjust
-# how the app is started. The product repository keeps this file; edge-redteam is pinned by
-# version, so a new edge-redteam release changes nothing here until the pin below is moved.
+# Copy it into the product repository's .github/workflows/ and adjust how the app starts.
+# edge-redteam is pinned by tag, so a new edge-redteam release changes nothing here until
+# the pin is moved. Both jobs start their own disposable copy of the app: a target started
+# in another job is not reachable.
 
-name: DAST
+name: Red team
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  EDGE_REDTEAM_VERSION: "0.1.0"
-  EDGE_REDTEAM_REF: "v0.1.0"
-
 jobs:
   attack-packs:
-    name: edge-redteam web pack against a disposable instance
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
-        with:
-          python-version: "3.12"
-
-      # Pin edge-redteam by version, like any other dependency.
-      - run: pip install "edge-redteam==${EDGE_REDTEAM_VERSION}"
-
-      # Start the app as a disposable local test instance (adjust to your app).
-      - name: Start the app under test
-        run: |
-          docker compose -f ci/compose.test.yml up -d
-          for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:8080/health && break
-            sleep 2
-          done
-
-      # Run the shared web pack plus this repository's own app-specific pack.
-      - name: Run attack packs
-        run: |
-          edge-redteam run web ci/packs/fleet-manager.json \
-            --target http://127.0.0.1:8080 \
-            --out dast-report/
-      - if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5
-        with:
-          name: dast-report
-          path: dast-report/
+    name: edge-redteam packs
+    uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@v0.2.0
+    with:
+      packs: web
+      target: http://127.0.0.1:8080
+      profile: ci/redteam.json                      # adapts the packs to this app (paths, known gaps)
+      start_command: docker compose -f ci/compose.redteam.yml up -d --build
+      health_url: http://127.0.0.1:8080/healthz
+      edge_redteam_ref: v0.2.0
 
   zap:
     name: Shared OWASP ZAP baseline
-    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
+    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.2.0
     with:
       target_url: http://127.0.0.1:8080
-      rules_file: ci/zap-rules.conf          # this repo's own extra rules (optional)
-      edge_redteam_ref: v0.1.0
+      start_command: docker compose -f ci/compose.redteam.yml up -d --build
+      health_url: http://127.0.0.1:8080/healthz
+      rules_file: ci/zap-rules.conf                  # this repo's own extra rules (optional)
+      edge_redteam_ref: v0.2.0
 
-# And in the product repository's release workflow, gate the release on its audit report:
+# And in the release workflow, gate the release on its audit report:
 #
 #   jobs:
 #     audit-gate:
-#       uses: 855princekumar/edge-redteam/.github/workflows/release-audit.yml@v0.1.0
+#       uses: 855princekumar/edge-redteam/.github/workflows/release-audit.yml@v0.2.0
 #       with:
 #         version: ${{ github.ref_name }}
-#         edge_redteam_ref: v0.1.0
+#         edge_redteam_ref: v0.2.0

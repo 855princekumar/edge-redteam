@@ -4,6 +4,34 @@ All notable changes to edge-redteam are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- Profiles (`--profile ci/redteam.json`): a product repository adapts the bundled packs to its
+  app (paths, ports) without forking them. Lowering an attack to `gap` or skipping it needs a
+  written reason, shown in every report; an unknown attack id is an error.
+  A profile may not change the arguments that decide a verdict, or lower a number the pack sets.
+- A `skipped` result, listed in the reports with its reason; it never fails a run.
+- `edge-redteam summarize`: adds up several `report.json` files (one per repository) into one
+  table of real results. Reports now carry the run's name and time.
+- A reusable workflow, `attack-packs.yml`, that starts the caller's disposable app and runs the
+  packs in the same job, with the report in the job summary and as an artifact.
+- Self-tests in CI: both reusable workflows run against a deliberately hardened fixture app,
+  which must hold every web attack; the web pack runs against an undefended server, which must
+  show failed defenses.
+
+### Changed
+
+- `zap-baseline.yml` can start the app itself (`setup_command`, `start_command`, `health_url`).
+  In 0.1.0 it could not reach a target started in another job.
+- The example workflow uses the reusable workflows and a profile.
+
+### Security
+
+- `zap-baseline.yml` and `release-audit.yml` no longer paste caller inputs (the rules file
+  path, the version) into shell commands; they pass them as environment variables.
+
 ## [0.1.0] - 2026-12-27
 
 First release.

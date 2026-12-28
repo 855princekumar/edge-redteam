@@ -11,7 +11,7 @@ Call the reusable workflow and point it at your running test instance:
 ```yaml
 jobs:
   dast:
-    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.1.0
+    uses: 855princekumar/edge-redteam/.github/workflows/zap-baseline.yml@v0.2.0
     with:
       target_url: http://127.0.0.1:8080
       # optional: your own rules file, layered on top of the shared default

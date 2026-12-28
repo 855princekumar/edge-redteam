@@ -73,6 +73,32 @@ that is not local** (loopback, link-local, private or carrier-grade-NAT) unless 
 `--i-own-this-target`. Documentation ranges and example hostnames are treated as non-local and
 also need the flag. Payloads are small and nothing on the target is changed in a lasting way.
 
+### Profiles: one pack, many apps
+
+Apps differ (the sign-in page is `/login` in one and `/auth/login` in another), so each
+product repository keeps a small **profile** next to its CI instead of forking a pack. See
+[examples/redteam-profile.json](examples/redteam-profile.json).
+
+```json
+{
+  "name": "example-app",
+  "attacks": {
+    "WEB-AUTH-LOCKOUT": {"args": {"path": "/auth/login"}},
+    "WEB-CSRF": {"expect": "gap", "reason": "a JSON API with token auth and no cookie session"}
+  }
+}
+```
+
+A profile can never quietly hide a weakness:
+
+- `args` only says where to attack (paths, field names); it may not change the arguments that
+  decide the verdict (which statuses count as a lockout, which headers are required, the
+  payload) and may not lower a number the pack sets (fewer attempts, a smaller payload);
+- lowering an attack to `gap`, or skipping it, needs a written `reason`, and the reason is
+  printed in every report next to the result;
+- an attack id that is not in the selected packs is an error, so a typo cannot pass for a
+  decision.
+
 ### Usage
 
 ```sh
@@ -91,6 +117,12 @@ python -m edge_redteam run ssh --target 127.0.0.1:22 --ssh-config sshd.conf
 
 # the host pack reads a disposable test host under a root prefix
 python -m edge_redteam run host --target 127.0.0.1 --host-root /
+
+# adapt the packs to one app with its profile
+python -m edge_redteam run web --target http://127.0.0.1:8080 --profile ci/redteam.json --out report/
+
+# add up the reports of several repositories into one table of real results
+python -m edge_redteam summarize a/report.json b/report.json --json summary.json
 
 # the release audit gate, also runnable directly
 python -m edge_redteam audit-gate --version 0.1.0 --dir docs/audits
@@ -111,11 +143,29 @@ needs cryptography this project deliberately does not carry. Reading `sshd -T` o
 is the safe, honest way to check them. Weak key exchange is read live from the server KEXINIT,
 which is sent before any encryption.
 
+## Reusable workflows
+
+A product repository calls these from its own CI and pins them by tag. Each one starts its own
+disposable copy of the app (`start_command`, then waits for `health_url`), because a target
+started in another job is not reachable. See [examples/edgeshell-dast.yml](examples/edgeshell-dast.yml).
+
+| Workflow | What it does |
+| --- | --- |
+| `attack-packs.yml` | installs edge-redteam at the pinned tag, starts the app, runs the packs with the repository's profile, puts the report in the job summary and keeps `report.json` as an artifact; fails on any failed defense |
+| `zap-baseline.yml` | starts the app and runs the OWASP ZAP baseline passive scan with the shared rules (`zap/baseline.conf`) plus the repository's own |
+| `release-audit.yml` | passes only when `docs/audits/X.Y.Z.md` exists for the tag with the line `Open confirmed findings: 0` |
+
+edge-redteam is not on PyPI: the workflows install it from the pinned tag of this repository.
+
+**Self-tested on every change.** edge-redteam's own CI runs both reusable workflows against
+[a deliberately hardened fixture app](tests/fixtures/hardened_app.py), which must hold every
+web attack, and runs the web pack against an undefended server, which must show failed
+defenses. That proves the probes see weaknesses and the workflows reach the app.
+
 ## Shared OWASP ZAP baseline
 
-`zap/baseline.conf` is one ZAP rules file for every web app in the ecosystem.
-`.github/workflows/zap-baseline.yml` is a reusable workflow a product repository calls with its
-target URL and, optionally, its own rules file. See [examples/edgeshell-dast.yml](examples/edgeshell-dast.yml).
+`zap/baseline.conf` is one ZAP rules file for every web app in the ecosystem; a repository
+layers its own rules on top with `rules_file`.
 
 ## Release audit gate
 

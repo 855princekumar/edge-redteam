@@ -1,0 +1,120 @@
+name: Attack packs (reusable)
+
+# Reusable job: start a disposable copy of the caller's app, then run edge-redteam's packs
+# against it in the same job (a target started in another job is not reachable).
+#
+#   jobs:
+#     redteam:
+#       uses: 855princekumar/edge-redteam/.github/workflows/attack-packs.yml@v0.2.0
+#       with:
+#         packs: web
+#         target: http://127.0.0.1:8080
+#         profile: ci/redteam.json
+#         start_command: docker compose -f ci/compose.redteam.yml up -d --build
+#         health_url: http://127.0.0.1:8080/healthz
+#         edge_redteam_ref: v0.2.0
+
+on:
+  workflow_call:
+    inputs:
+      packs:
+        description: "Space-separated bundled packs (web mqtt ssh host) or paths in the caller repo"
+        required: true
+        type: string
+      target:
+        description: "URL (web) or host:port (mqtt, ssh) of the disposable instance"
+        required: true
+        type: string
+      profile:
+        description: "Optional profile (JSON) in the caller repo that adapts the packs to the app"
+        required: false
+        type: string
+        default: ""
+      setup_command:
+        description: "Optional command run before start_command (install tools, write test config)"
+        required: false
+        type: string
+        default: ""
+      start_command:
+        description: "Command that starts the disposable app in the background"
+        required: false
+        type: string
+        default: ""
+      health_url:
+        description: "Optional URL polled until it answers before attacking (up to 3 minutes)"
+        required: false
+        type: string
+        default: ""
+      extra_args:
+        description: "Optional extra runner arguments, e.g. --ssh-config sshd.conf or --strict"
+        required: false
+        type: string
+        default: ""
+      edge_redteam_ref:
+        description: "The edge-redteam tag or ref to run"
+        required: false
+        type: string
+        default: "v0.2.0"
+
+permissions:
+  contents: read
+
+jobs:
+  attack-packs:
+    name: edge-redteam packs against a disposable instance
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the caller repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+      - name: Check out edge-redteam at the pinned ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          repository: 855princekumar/edge-redteam
+          ref: ${{ inputs.edge_redteam_ref }}
+          path: _edge-redteam
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0   # v7
+        with:
+          python-version: "3.12"
+      - name: Install edge-redteam (standard library only)
+        run: pip install ./_edge-redteam
+      - name: Set up
+        if: inputs.setup_command != ''
+        run: ${{ inputs.setup_command }}
+      - name: Start the disposable app
+        if: inputs.start_command != ''
+        run: ${{ inputs.start_command }}
+      - name: Wait until it answers
+        if: inputs.health_url != ''
+        env:
+          HEALTH_URL: ${{ inputs.health_url }}
+        run: |
+          for i in $(seq 1 90); do
+            if curl -s -o /dev/null --max-time 3 "$HEALTH_URL"; then echo "up after $((i * 2)) s"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::the app did not answer at $HEALTH_URL within 3 minutes"; exit 1
+      - name: Run the packs
+        env:
+          PACKS: ${{ inputs.packs }}
+          TARGET: ${{ inputs.target }}
+          PROFILE: ${{ inputs.profile }}
+          EXTRA: ${{ inputs.extra_args }}
+        run: |
+          set -o pipefail
+          args=()
+          [ -n "$PROFILE" ] && args+=(--profile "$PROFILE")
+          # shellcheck disable=SC2086
+          edge-redteam run $PACKS --target "$TARGET" --out redteam-report "${args[@]}" $EXTRA
+      - name: Report in the job summary
+        if: always()
+        run: |
+          if [ -f redteam-report/report.md ]; then cat redteam-report/report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4   # v5
+        with:
+          name: redteam-report
+          path: redteam-report/
+          if-no-files-found: ignore

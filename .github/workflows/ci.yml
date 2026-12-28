@@ -55,6 +55,15 @@ jobs:
           python -m edge_redteam run web --target http://127.0.0.1:8080 --out report/ || true
           test -f report/report.json
           test -f report/report.md
+          # Ground truth: the undefended server must show failed defenses, or the probes are blind.
+          python -c "import json,sys; c=json.load(open('report/report.json'))['counts']; print(c); sys.exit(0 if c['failed'] >= 2 else 1)"
+      - name: The hardened fixture holds every web attack
+        run: |
+          python tests/fixtures/hardened_app.py 8081 &
+          sleep 2
+          python -m edge_redteam run web --target http://127.0.0.1:8081 --strict --out hardened/
+      - name: Summarize the two reports
+        run: python -m edge_redteam summarize report/report.json hardened/report.json
       - name: The release audit gate
         run: python -m edge_redteam audit-gate --version "$(cat VERSION)" --dir docs/audits
 
@@ -90,3 +99,23 @@ jobs:
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7   # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  selftest-attack-packs:
+    name: Self-test of the reusable attack-packs workflow
+    uses: ./.github/workflows/attack-packs.yml
+    with:
+      packs: web
+      target: http://127.0.0.1:8080
+      start_command: nohup python tests/fixtures/hardened_app.py 8080 > /tmp/app.log 2>&1 &
+      health_url: http://127.0.0.1:8080/healthz
+      extra_args: --strict
+      edge_redteam_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  selftest-zap:
+    name: Self-test of the reusable ZAP baseline workflow
+    uses: ./.github/workflows/zap-baseline.yml
+    with:
+      target_url: http://127.0.0.1:8080
+      start_command: nohup python tests/fixtures/hardened_app.py 8080 > /tmp/app.log 2>&1 &
+      health_url: http://127.0.0.1:8080/healthz
+      edge_redteam_ref: ${{ github.event.pull_request.head.sha || github.sha }}
