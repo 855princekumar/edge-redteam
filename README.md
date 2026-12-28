@@ -11,17 +11,48 @@ never ship to a production server. Standard library only, no third-party depende
 
 ## The ecosystem it serves
 
-| Repository | What it is | How it uses edge-redteam |
-| --- | --- | --- |
-| host-guard | Linux server security guard | its own red team, plus the shared ZAP baseline and the audit gate |
-| EdgeShell | fleet manager (web) | web pack, shared ZAP baseline, audit gate |
-| SenseHive | MQTT heartbeat service | mqtt pack, audit gate |
-| edge-intelligence | analytics service (web) | web pack, shared ZAP baseline, audit gate |
-| StreamBridge | camera relay (web) | web pack, shared ZAP baseline, audit gate |
+Every product repository calls edge-redteam from its own CI, pinned at `v0.2.0`, with a profile
+that adapts the packs to its app, and gates its releases on an audit report.
 
-Each repository keeps its own DAST configuration and its app-specific attacks, and pins
-edge-redteam by version like any other dependency. A new edge-redteam version changes
-nothing until a repository moves its pin.
+| Repository | What runs on every pull request | Release gate |
+| --- | --- | --- |
+| EdgeShell (fleet manager) | web pack and ZAP against a disposable stack (nginx, app, broker); mqtt pack against its private broker with a throwaway login | audit gate before the image is published |
+| host-guard (server guard) | web pack and ZAP against its panel; ssh and host packs against its hardened test server; its own 79-attack red team as before | audit gate before PyPI |
+| SenseHive (MQTT logger, heartbeat hub) | web pack and ZAP against the dashboard; mqtt pack against a login-required broker | audit gate before the images and PyPI |
+| edge-intelligence (fleet analytics) | web pack and ZAP against its web view on made-up data | audit gate on every tag |
+| StreamBridge (camera relay) | web pack in standalone mode and in EdgeShell token mode; ZAP | audit gate on every tag |
+| mqtt-heartbeat-service (node agent) | mqtt pack against the recommended private broker setup (it has no web surface) | audit gate before the GitHub release |
+
+### Results on 28 Dec 2026 (real runs, not estimates)
+
+Each repository's packs were run locally against a disposable copy of the app with edge-redteam
+0.2.0; the numbers below come from those `report.json` files, added up with `edge-redteam
+summarize` ([docs/results/2026-12-28.json](docs/results/2026-12-28.json)).
+
+| Run | Attacks | Held | Known gap | Failed | Could not run | Skipped (reason given) |
+| --- | --- | --- | --- | --- | --- | --- |
+| EdgeShell web | 7 | 6 | 1 | 0 | 0 | 0 |
+| EdgeShell broker | 4 | 2 | 2 | 0 | 0 | 0 |
+| host-guard panel | 7 | 6 | 1 | 0 | 0 | 0 |
+| host-guard server (ssh, host) | 8 | 8 | 0 | 0 | 0 | 0 |
+| SenseHive web | 7 | 5 | 0 | 0 | 0 | 2 |
+| SenseHive broker | 4 | 2 | 2 | 0 | 0 | 0 |
+| edge-intelligence web | 7 | 4 | 2 | 0 | 0 | 1 |
+| StreamBridge standalone | 7 | 4 | 2 | 0 | 0 | 1 |
+| StreamBridge behind EdgeShell | 7 | 3 | 1 | 0 | 0 | 3 |
+| mqtt-heartbeat-service broker | 4 | 2 | 2 | 0 | 0 | 0 |
+| **Total** | **62** | **42** | **13** | **0** | **0** | **7** |
+
+ZAP baseline on the five web apps: 0 FAIL on each (warnings only, listed in each repository's
+`docs/SECURITY-TESTING.md`).
+
+"Known gap" includes the pack's own declared gaps (the brokers set no message size or connection
+limit) and open findings. Open findings are reported to each repository's maintainer and stay
+visible in that repository's CI reports; their details are published once they are fixed.
+
+edge-redteam itself had six confirmed findings fixed before this release, most of them found
+while wiring the repositories (see [docs/audits/0.2.0.md](docs/audits/0.2.0.md)). Each fix
+removed a false pass or a false finding.
 
 ```mermaid
 flowchart LR
