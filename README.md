@@ -111,6 +111,10 @@ python -m edge_redteam run web --target http://127.0.0.1:8080 --out report/
 # web and mqtt together, against a disposable target you own
 python -m edge_redteam run web mqtt --target 203.0.113.10 --i-own-this-target
 
+# the mqtt pack against a broker that needs a login: give a throwaway test login through the
+# environment (never on the command line); MQTT-ANON still connects without it
+EDGE_REDTEAM_MQTT_USERNAME=rt EDGE_REDTEAM_MQTT_PASSWORD=... python -m edge_redteam run mqtt --target 127.0.0.1:1883
+
 # the ssh pack reads an sshd config dump for password-auth and root-login
 sshd -T > sshd.conf   # on the test host
 python -m edge_redteam run ssh --target 127.0.0.1:22 --ssh-config sshd.conf
@@ -133,7 +137,7 @@ python -m edge_redteam audit-gate --version 0.1.0 --dir docs/audits
 | Pack | Attacks |
 | --- | --- |
 | `web` | security headers, auth brute force and lockout, session cookie flags, CSRF, open redirect, path traversal, verbose errors |
-| `mqtt` | anonymous connect, topic injection, oversized payload, connection flood |
+| `mqtt` | anonymous connect, topic injection, oversized payload, connection flood (with an optional test login, so a broker that needs one is tested past the login) |
 | `ssh` | weak key exchange (live), password auth offered and root login (from an sshd config dump) |
 | `host` | ported from host-guard's red team (ids kept): extra UID 0 account, passwordless sudo, cron that downloads and runs a script, `/etc/ld.so.preload`, exposed service ports |
 

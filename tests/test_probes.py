@@ -83,3 +83,26 @@ def test_host_posture_clean_root(tmp_path):
     assert host_extra_root(ctx).verdict == "secure"
     assert host_sudoers_nopasswd(ctx).verdict == "secure"
     assert host_ld_preload(ctx).verdict == "secure"
+
+
+def test_mqtt_probes_report_an_unreachable_broker_as_inconclusive():
+    import socket as _s
+
+    from edge_redteam import probes as _p
+
+    with _s.socket() as tmp:
+        tmp.bind(("127.0.0.1", 0))
+        port = tmp.getsockname()[1]  # closed again before the probes run
+    ctx = _p.Context(target=f"127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=1.0)
+    for probe in (_p.mqtt_anonymous, _p.mqtt_topic_injection, _p.mqtt_oversized_payload):
+        assert probe(ctx).verdict == "inconclusive", probe.__name__
+    assert _p.mqtt_flood(ctx, connections=3).verdict == "inconclusive"
+
+
+def test_mqtt_refused_test_login_is_inconclusive_not_secure():
+    from edge_redteam import probes as _p
+
+    ctx = _p.Context(target="127.0.0.1:1", mqtt_username="rt", mqtt_password="x")
+    assert _p._refused(ctx, 5, "topic injection").verdict == "inconclusive"
+    ctx_anon = _p.Context(target="127.0.0.1:1")
+    assert _p._refused(ctx_anon, 5, "topic injection").verdict == "secure"

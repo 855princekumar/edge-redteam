@@ -29,6 +29,22 @@ All notable changes to edge-redteam are recorded here. The format follows
 - The ZAP baseline action moves from 0.12.0 to 0.15.0 (pinned by commit). 0.12.0 uploads its report
   with a retired GitHub artifact API, which now fails the job even when the scan passes.
 
+### Fixed
+
+- The mqtt probes: an unreachable broker was reported as `stopped` by the topic, size and flood
+  checks; it is now `error`. A receive timeout after an oversized PUBLISH counted as a size limit;
+  the probes now send a ping after the PUBLISH and judge by whether the broker still answers
+  (closed: stopped; answered: weak; no answer: error).
+- The audit gate's failure message no longer points to a `docs/RELEASING.md` most repositories
+  do not have.
+
+### Added (mqtt)
+
+- An optional throwaway test login for the mqtt pack (`EDGE_REDTEAM_MQTT_USERNAME`,
+  `EDGE_REDTEAM_MQTT_PASSWORD`, from the environment only), so a broker that requires a login is
+  tested past the login. In a reusable-workflow run, write them to `$GITHUB_ENV` in
+  `setup_command`. MQTT-ANON always connects without it.
+
 ### Security
 
 - `zap-baseline.yml` and `release-audit.yml` no longer paste caller inputs (the rules file

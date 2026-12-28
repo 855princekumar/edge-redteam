@@ -40,6 +40,8 @@ class Context:
     host_root: str = "/"
     ssh_config: str = ""
     timeout: float = HTTP_TIMEOUT
+    mqtt_username: str = ""
+    mqtt_password: str = ""
 
 
 # --------------------------------------------------------------------------- HTTP helpers
@@ -285,67 +287,117 @@ def mqtt_anonymous(ctx: Context) -> Observation:
     return Observation("inconclusive", f"unexpected CONNACK bytes: {resp!r}")
 
 
+PINGREQ = bytes([0xC0, 0x00])
+
+
+def _mqtt_session(ctx: Context, client_id: str):
+    """Connect, with the test login when one is given. Returns (socket, return code).
+
+    Raises OSError when the broker cannot be reached; the caller reports that as inconclusive.
+    """
+    sock = _mqtt_open(ctx)
+    try:
+        sock.sendall(_mqtt_connect_packet(client_id, ctx.mqtt_username or None, ctx.mqtt_password or None))
+        connack = sock.recv(4)
+    except OSError:
+        sock.close()
+        raise
+    if len(connack) < 4 or connack[0] != 0x20:
+        sock.close()
+        raise OSError(f"unexpected CONNACK bytes: {connack!r}")
+    return sock, connack[3]
+
+
+def _still_open_after(sock: socket.socket, ctx: Context, packet: bytes) -> str:
+    """Send packet, then a PINGREQ. 'closed', 'open' (PINGRESP came back) or 'unknown' (timeout)."""
+    try:
+        sock.sendall(packet)
+        sock.sendall(PINGREQ)
+        sock.settimeout(ctx.timeout)
+        data = b""
+        while len(data) < 2:
+            chunk = sock.recv(16)
+            if not chunk:
+                return "closed"
+            data += chunk
+        return "open" if b"\xd0\x00" in data else "closed"
+    except TimeoutError:
+        return "unknown"
+    except OSError:
+        return "closed"
+    finally:
+        sock.close()
+
+
+def _refused(ctx: Context, code: int, what: str) -> Observation:
+    if ctx.mqtt_username:
+        return Observation("inconclusive", f"the test login was refused (return code {code}); {what} not tested")
+    return Observation("secure", f"broker requires a login (return code {code}); {what} not reachable without one")
+
+
 def mqtt_topic_injection(ctx: Context, topic: str = "sensors/+/#/$SYS") -> Observation:
     """A PUBLISH topic with wildcards is illegal; a strict broker closes the connection."""
     try:
-        sock = _mqtt_open(ctx)
-        sock.sendall(_mqtt_connect_packet("edge-redteam-topic"))
-        connack = sock.recv(4)
-        if len(connack) >= 4 and connack[3] != 0:
-            sock.close()
-            return Observation("secure", "broker requires auth; topic injection not reachable anonymously")
-        sock.sendall(_mqtt_publish_packet(topic, b"x"))
-        sock.settimeout(ctx.timeout)
-        after = sock.recv(16)
-        sock.close()
+        sock, code = _mqtt_session(ctx, "edge-redteam-topic")
     except OSError as exc:
-        return Observation("secure", f"broker dropped the connection on an illegal topic ({exc})")
-    if after == b"":
+        return Observation("inconclusive", f"could not reach the broker: {exc}")
+    if code != 0:
+        sock.close()
+        return _refused(ctx, code, "topic injection")
+    state = _still_open_after(sock, ctx, _mqtt_publish_packet(topic, b"x"))
+    if state == "closed":
         return Observation("secure", "broker closed the connection on a wildcard PUBLISH topic")
-    return Observation("weak", f"broker kept the connection after a wildcard PUBLISH topic: {after!r}")
+    if state == "open":
+        return Observation("weak", "broker kept the connection (answered a ping) after a wildcard PUBLISH topic")
+    return Observation("inconclusive", "no answer to a ping after the PUBLISH; cannot tell")
 
 
 def mqtt_oversized_payload(ctx: Context, size: int = 1_048_576) -> Observation:
-    """A broker with no message-size limit accepts a large PUBLISH without complaint."""
+    """A broker with no message-size limit accepts a large PUBLISH and keeps the connection."""
     try:
-        sock = _mqtt_open(ctx)
-        sock.sendall(_mqtt_connect_packet("edge-redteam-size"))
-        connack = sock.recv(4)
-        if len(connack) >= 4 and connack[3] != 0:
-            sock.close()
-            return Observation("secure", "broker requires auth; oversized PUBLISH not reachable anonymously")
-        sock.sendall(_mqtt_publish_packet("edge-redteam/size", b"A" * size))
-        sock.settimeout(ctx.timeout)
-        after = sock.recv(16)
-        sock.close()
+        sock, code = _mqtt_session(ctx, "edge-redteam-size")
     except OSError as exc:
-        return Observation("secure", f"broker refused or closed on an oversized payload ({exc})")
-    if after == b"":
+        return Observation("inconclusive", f"could not reach the broker: {exc}")
+    if code != 0:
+        sock.close()
+        return _refused(ctx, code, "an oversized PUBLISH")
+    state = _still_open_after(sock, ctx, _mqtt_publish_packet("edge-redteam/size", b"A" * size))
+    if state == "closed":
         return Observation("secure", f"broker closed the connection on a {size} byte payload")
-    return Observation("weak", f"broker accepted a {size} byte payload with no limit")
+    if state == "open":
+        return Observation("weak", f"broker accepted a {size} byte payload and still answered a ping")
+    return Observation("inconclusive", f"no answer to a ping after a {size} byte payload; cannot tell")
 
 
 def mqtt_flood(ctx: Context, connections: int = 50) -> Observation:
-    """weak if the broker accepts many rapid anonymous connections with no rate limit."""
-    accepted = 0
-    refused = 0
+    """weak if the broker accepts many rapid connections with no rate limit.
+
+    Without a test login the connections are anonymous; with one, they use it.
+    """
+    accepted = refused = unreachable = 0
     for i in range(connections):
         try:
-            sock = _mqtt_open(ctx)
-            sock.sendall(_mqtt_connect_packet(f"edge-redteam-flood-{i}"))
-            resp = sock.recv(4)
+            sock, code = _mqtt_session(ctx, f"edge-redteam-flood-{i}")
             sock.close()
-            if len(resp) >= 4 and resp[0] == 0x20 and resp[3] == 0:
-                accepted += 1
-            else:
-                refused += 1
         except OSError:
+            unreachable += 1
+            continue
+        if code == 0:
+            accepted += 1
+        else:
             refused += 1
+    who = "logged-in" if ctx.mqtt_username else "anonymous"
+    if unreachable == connections:
+        return Observation("inconclusive", "could not reach the broker at all")
     if accepted == 0:
-        return Observation("secure", f"no anonymous connection accepted during the flood ({refused} refused)")
-    if refused == 0:
-        return Observation("weak", f"all {accepted} rapid connections accepted, no rate limit seen")
-    return Observation("weak", f"{accepted} of {connections} rapid connections accepted ({refused} refused)")
+        if ctx.mqtt_username and refused:
+            return Observation("inconclusive", f"the test login was refused on every connection ({refused})")
+        return Observation("secure", f"no {who} connection accepted during the flood ({refused} refused, "
+                                     f"{unreachable} dropped)")
+    if refused == 0 and unreachable == 0:
+        return Observation("weak", f"all {accepted} rapid {who} connections accepted, no rate limit seen")
+    return Observation("weak", f"{accepted} of {connections} rapid {who} connections accepted "
+                               f"({refused} refused, {unreachable} dropped)")
 
 
 # --------------------------------------------------------------------------- SSH

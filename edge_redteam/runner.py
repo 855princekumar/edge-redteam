@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -87,6 +88,10 @@ def _context(target: str, host_root: str, ssh_config: str) -> Context:
         port=parts.port or 0,
         host_root=host_root,
         ssh_config=ssh_config,
+        # A throwaway test login for the mqtt pack, from the environment so it never appears in
+        # a command line, a report or a log. MQTT-ANON always connects without it.
+        mqtt_username=os.environ.get("EDGE_REDTEAM_MQTT_USERNAME", ""),
+        mqtt_password=os.environ.get("EDGE_REDTEAM_MQTT_PASSWORD", ""),
     )
 
 
