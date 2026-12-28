@@ -45,6 +45,10 @@ All notable changes to edge-redteam are recorded here. The format follows
   check. When every try is refused before a password check (400, 403, 404, 405, 415) the result
   is now `error` with a hint, instead of a false "no lockout". Found while wiring StreamBridge and
   SenseHive.
+- `auth_lockout` also takes `csrf_from` and `csrf_field`: each try first loads the sign-in page
+  like a browser, keeps its cookies and sends the hidden token back, so a per-session or
+  double-submit CSRF token no longer stops the probe before the password check. Found while wiring
+  EdgeShell and host-guard.
 
 ### Added (mqtt)
 

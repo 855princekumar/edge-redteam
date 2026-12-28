@@ -143,3 +143,54 @@ def test_auth_lockout_json_with_header_and_refused_form_is_inconclusive():
         assert ok.verdict == "secure", ok.evidence
     finally:
         srv.shutdown()
+
+
+def test_auth_lockout_fetches_a_csrf_token_like_a_browser():
+    import secrets as _secrets
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs
+
+    from edge_redteam import probes as _p
+
+    issued = {}
+    tries = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            sid, tok = _secrets.token_hex(4), _secrets.token_hex(8)
+            issued[sid] = tok
+            body = f'<form method=post><input type="hidden" name="csrf_token" value="{tok}"></form>'.encode()
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"sid={sid}; HttpOnly; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802
+            form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+            sid = (self.headers.get("Cookie") or "").replace("sid=", "")
+            if issued.pop(sid, None) != form.get("csrf_token", [""])[0]:
+                code = 400
+            else:
+                tries["n"] += 1
+                code = 429 if tries["n"] > 3 else 200
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ctx = _p.Context(target=f"http://127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=2.0)
+        assert _p.auth_lockout(ctx, "/login", attempts=6).verdict == "inconclusive"
+        ok = _p.auth_lockout(ctx, "/login", attempts=6, csrf_from="/login", csrf_field="csrf_token")
+        assert ok.verdict == "secure", ok.evidence
+        missing = _p.auth_lockout(ctx, "/login", attempts=2, csrf_from="/login", csrf_field="nope")
+        assert missing.verdict == "inconclusive"
+    finally:
+        srv.shutdown()

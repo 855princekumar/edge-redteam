@@ -133,11 +133,15 @@ def session_cookie_flags(ctx: Context, path: str = "/", name_hint: str = "sessio
 
 def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "username",
                  pw_name: str = "password", lock_statuses: list | None = None,
-                 body_format: str = "form", headers: dict | None = None) -> Observation:
+                 body_format: str = "form", headers: dict | None = None,
+                 csrf_from: str = "", csrf_field: str = "") -> Observation:
     """Send repeated bad logins; weak if the target never rate-limits or locks out.
 
     body_format is "form" (urlencoded) or "json"; headers adds request headers the app needs
-    before it looks at a password (for example a custom anti-CSRF header). A reply that refuses
+    before it looks at a password (for example a custom anti-CSRF header). With csrf_from and
+    csrf_field, each try first GETs that page like a browser, keeps its cookies and sends the
+    hidden field's value back, so a double-submit or session CSRF token does not stop the probe
+    before the password check. A reply that refuses
     the request before the password check (400, 403, 415) makes the result inconclusive, not weak.
     """
     lock_statuses = lock_statuses or [423, 429]
@@ -155,6 +159,17 @@ def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "
             body = urlencode(fields)
             hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
         hdrs.update(headers or {})
+        if csrf_from and csrf_field:
+            try:
+                token, cookie = _fetch_form_token(ctx, csrf_from, csrf_field)
+            except OSError as exc:
+                return Observation("inconclusive", f"could not fetch the form at {ctx.target}{csrf_from}: {exc}")
+            if token is None:
+                return Observation("inconclusive", f"no hidden field {csrf_field!r} on {csrf_from}")
+            fields[csrf_field] = token
+            body = json.dumps(fields) if body_format == "json" else urlencode(fields)
+            if cookie:
+                hdrs["Cookie"] = cookie
         try:
             status, _, _ = _http_request(ctx, "POST", path, body=body, headers=hdrs)
         except OSError as exc:
@@ -175,6 +190,22 @@ def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "
         return Observation("inconclusive", f"every try was refused before a password check (statuses: {tail}); "
                                            "set body_format, headers or path in the profile")
     return Observation("weak", f"{attempts} bad logins, no lockout or rate limit (statuses: {tail})")
+
+
+def _fetch_form_token(ctx: Context, path: str, field: str):
+    """GET a page; return (value of the hidden field named field, Cookie header to send back)."""
+    _, header_list, text = _http_request(ctx, "GET", path)
+    cookies = []
+    for k, v in header_list:
+        if k.lower() == "set-cookie":
+            cookies.append(v.split(";", 1)[0].strip())
+    token = None
+    for tag in re.findall(r"<input\b[^>]*>", text, re.I):
+        if re.search(r'name=["\']?' + re.escape(field) + r'["\'\s/>]', tag, re.I):
+            m = re.search(r'value=["\']([^"\']*)["\']', tag, re.I)
+            token = m.group(1) if m else ""
+            break
+    return token, "; ".join(cookies)
 
 
 def open_redirect(ctx: Context, path: str = "/", param: str = "next",
