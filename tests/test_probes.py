@@ -83,3 +83,114 @@ def test_host_posture_clean_root(tmp_path):
     assert host_extra_root(ctx).verdict == "secure"
     assert host_sudoers_nopasswd(ctx).verdict == "secure"
     assert host_ld_preload(ctx).verdict == "secure"
+
+
+def test_mqtt_probes_report_an_unreachable_broker_as_inconclusive():
+    import socket as _s
+
+    from edge_redteam import probes as _p
+
+    with _s.socket() as tmp:
+        tmp.bind(("127.0.0.1", 0))
+        port = tmp.getsockname()[1]  # closed again before the probes run
+    ctx = _p.Context(target=f"127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=1.0)
+    for probe in (_p.mqtt_anonymous, _p.mqtt_topic_injection, _p.mqtt_oversized_payload):
+        assert probe(ctx).verdict == "inconclusive", probe.__name__
+    assert _p.mqtt_flood(ctx, connections=3).verdict == "inconclusive"
+
+
+def test_mqtt_refused_test_login_is_inconclusive_not_secure():
+    from edge_redteam import probes as _p
+
+    ctx = _p.Context(target="127.0.0.1:1", mqtt_username="rt", mqtt_password="x")
+    assert _p._refused(ctx, 5, "topic injection").verdict == "inconclusive"
+    ctx_anon = _p.Context(target="127.0.0.1:1")
+    assert _p._refused(ctx_anon, 5, "topic injection").verdict == "secure"
+
+
+def test_auth_lockout_json_with_header_and_refused_form_is_inconclusive():
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from edge_redteam import probes as _p
+
+    tries = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.headers.get("X-Requested-With") != "app" or "json" not in self.headers.get("Content-Type", ""):
+                code = 403
+            else:
+                _json.loads(body)
+                tries["n"] += 1
+                code = 429 if tries["n"] > 3 else 401
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ctx = _p.Context(target=f"http://127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=2.0)
+        assert _p.auth_lockout(ctx, "/api/login", attempts=6).verdict == "inconclusive"
+        ok = _p.auth_lockout(ctx, "/api/login", attempts=6, body_format="json", headers={"X-Requested-With": "app"})
+        assert ok.verdict == "secure", ok.evidence
+    finally:
+        srv.shutdown()
+
+
+def test_auth_lockout_fetches_a_csrf_token_like_a_browser():
+    import secrets as _secrets
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs
+
+    from edge_redteam import probes as _p
+
+    issued = {}
+    tries = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            sid, tok = _secrets.token_hex(4), _secrets.token_hex(8)
+            issued[sid] = tok
+            body = f'<form method=post><input type="hidden" name="csrf_token" value="{tok}"></form>'.encode()
+            self.send_response(200)
+            self.send_header("Set-Cookie", f"sid={sid}; HttpOnly; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802
+            form = parse_qs(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+            sid = (self.headers.get("Cookie") or "").replace("sid=", "")
+            if issued.pop(sid, None) != form.get("csrf_token", [""])[0]:
+                code = 400
+            else:
+                tries["n"] += 1
+                code = 429 if tries["n"] > 3 else 200
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        port = srv.server_address[1]
+        ctx = _p.Context(target=f"http://127.0.0.1:{port}", host="127.0.0.1", port=port, timeout=2.0)
+        assert _p.auth_lockout(ctx, "/login", attempts=6).verdict == "inconclusive"
+        ok = _p.auth_lockout(ctx, "/login", attempts=6, csrf_from="/login", csrf_field="csrf_token")
+        assert ok.verdict == "secure", ok.evidence
+        missing = _p.auth_lockout(ctx, "/login", attempts=2, csrf_from="/login", csrf_field="nope")
+        assert missing.verdict == "inconclusive"
+    finally:
+        srv.shutdown()

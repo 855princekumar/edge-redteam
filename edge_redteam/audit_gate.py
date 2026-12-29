@@ -19,7 +19,7 @@ def check_audit(version: str, audits_dir: str = "docs/audits") -> tuple[bool, st
     if not path.is_file():
         return False, (
             f"no {path}: write the security audit report for {version} first "
-            "(see docs/RELEASING.md), with the line 'Open confirmed findings: 0'."
+            "(an audit of that version written before it is released), with the line 'Open confirmed findings: 0'."
         )
     text = path.read_text("utf-8")
     for line in text.splitlines():

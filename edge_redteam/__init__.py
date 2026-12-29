@@ -5,4 +5,4 @@ generic attack runner, versioned attack packs, a shared OWASP ZAP baseline and a
 audit gate. Standard library only.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

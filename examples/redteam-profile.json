@@ -1,0 +1,8 @@
+{
+  "name": "example-app",
+  "attacks": {
+    "WEB-AUTH-LOCKOUT": {"args": {"path": "/auth/login"}},
+    "WEB-OPEN-REDIRECT": {"args": {"path": "/auth/login", "param": "next"}},
+    "WEB-CSRF": {"expect": "gap", "reason": "example: a JSON API with token auth and no cookie session"}
+  }
+}

@@ -13,12 +13,15 @@ small, and is meant for a disposable test target only. The runner enforces that 
 from __future__ import annotations
 
 import http.client
+import json
 import re
 import socket
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from . import __version__
 
 HTTP_TIMEOUT = 8.0
 
@@ -40,6 +43,8 @@ class Context:
     host_root: str = "/"
     ssh_config: str = ""
     timeout: float = HTTP_TIMEOUT
+    mqtt_username: str = ""
+    mqtt_password: str = ""
 
 
 # --------------------------------------------------------------------------- HTTP helpers
@@ -56,7 +61,7 @@ def _http_request(ctx: Context, method: str, path: str, body: str | None = None,
         conn = http.client.HTTPSConnection(host, port, timeout=ctx.timeout)
     else:
         conn = http.client.HTTPConnection(host, port, timeout=ctx.timeout)
-    hdrs = {"User-Agent": "edge-redteam/0.1.0", "Connection": "close"}
+    hdrs = {"User-Agent": f"edge-redteam/{__version__}", "Connection": "close"}
     if headers:
         hdrs.update(headers)
     try:
@@ -127,18 +132,46 @@ def session_cookie_flags(ctx: Context, path: str = "/", name_hint: str = "sessio
 
 
 def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "username",
-                 pw_name: str = "password", lock_statuses: list | None = None) -> Observation:
-    """Send repeated bad logins; weak if the target never rate-limits or locks out."""
-    lock_statuses = lock_statuses or [423, 429]
-    from urllib.parse import urlencode
+                 pw_name: str = "password", lock_statuses: list | None = None,
+                 body_format: str = "form", headers: dict | None = None,
+                 csrf_from: str = "", csrf_field: str = "") -> Observation:
+    """Send repeated bad logins; weak if the target never rate-limits or locks out.
 
+    body_format is "form" (urlencoded) or "json"; headers adds request headers the app needs
+    before it looks at a password (for example a custom anti-CSRF header). With csrf_from and
+    csrf_field, each try first GETs that page like a browser, keeps its cookies and sends the
+    hidden field's value back, so a double-submit or session CSRF token does not stop the probe
+    before the password check. A reply that refuses
+    the request before the password check (400, 403, 415) makes the result inconclusive, not weak.
+    """
+    lock_statuses = lock_statuses or [423, 429]
+    if body_format not in ("form", "json"):
+        return Observation("inconclusive", f"unknown body_format {body_format!r}")
+    from urllib.parse import urlencode
     seen = []
     locked = False
     for i in range(attempts):
-        body = urlencode({user_field: "operator", pw_name: f"wrong-{i}"})
-        headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        fields = {user_field: "operator", pw_name: f"wrong-{i}"}
+        if body_format == "json":
+            body = json.dumps(fields)
+            hdrs = {"Content-Type": "application/json"}
+        else:
+            body = urlencode(fields)
+            hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+        hdrs.update(headers or {})
+        if csrf_from and csrf_field:
+            try:
+                token, cookie = _fetch_form_token(ctx, csrf_from, csrf_field)
+            except OSError as exc:
+                return Observation("inconclusive", f"could not fetch the form at {ctx.target}{csrf_from}: {exc}")
+            if token is None:
+                return Observation("inconclusive", f"no hidden field {csrf_field!r} on {csrf_from}")
+            fields[csrf_field] = token
+            body = json.dumps(fields) if body_format == "json" else urlencode(fields)
+            if cookie:
+                hdrs["Cookie"] = cookie
         try:
-            status, _, _ = _http_request(ctx, "POST", path, body=body, headers=headers)
+            status, _, _ = _http_request(ctx, "POST", path, body=body, headers=hdrs)
         except OSError as exc:
             # A refused connection after several tries is a lockout at the network layer.
             if i >= 3:
@@ -153,7 +186,26 @@ def auth_lockout(ctx: Context, path: str, attempts: int = 8, user_field: str = "
     tail = ", ".join(seen[-6:])
     if locked:
         return Observation("secure", f"locked out or rate-limited after bad logins (statuses: {tail})")
+    if seen and all(s in ("400", "403", "404", "405", "415") for s in seen):
+        return Observation("inconclusive", f"every try was refused before a password check (statuses: {tail}); "
+                                           "set body_format, headers or path in the profile")
     return Observation("weak", f"{attempts} bad logins, no lockout or rate limit (statuses: {tail})")
+
+
+def _fetch_form_token(ctx: Context, path: str, field: str):
+    """GET a page; return (value of the hidden field named field, Cookie header to send back)."""
+    _, header_list, text = _http_request(ctx, "GET", path)
+    cookies = []
+    for k, v in header_list:
+        if k.lower() == "set-cookie":
+            cookies.append(v.split(";", 1)[0].strip())
+    token = None
+    for tag in re.findall(r"<input\b[^>]*>", text, re.I):
+        if re.search(r'name=["\']?' + re.escape(field) + r'["\'\s/>]', tag, re.I):
+            m = re.search(r'value=["\']([^"\']*)["\']', tag, re.I)
+            token = m.group(1) if m else ""
+            break
+    return token, "; ".join(cookies)
 
 
 def open_redirect(ctx: Context, path: str = "/", param: str = "next",
@@ -285,67 +337,117 @@ def mqtt_anonymous(ctx: Context) -> Observation:
     return Observation("inconclusive", f"unexpected CONNACK bytes: {resp!r}")
 
 
+PINGREQ = bytes([0xC0, 0x00])
+
+
+def _mqtt_session(ctx: Context, client_id: str):
+    """Connect, with the test login when one is given. Returns (socket, return code).
+
+    Raises OSError when the broker cannot be reached; the caller reports that as inconclusive.
+    """
+    sock = _mqtt_open(ctx)
+    try:
+        sock.sendall(_mqtt_connect_packet(client_id, ctx.mqtt_username or None, ctx.mqtt_password or None))
+        connack = sock.recv(4)
+    except OSError:
+        sock.close()
+        raise
+    if len(connack) < 4 or connack[0] != 0x20:
+        sock.close()
+        raise OSError(f"unexpected CONNACK bytes: {connack!r}")
+    return sock, connack[3]
+
+
+def _still_open_after(sock: socket.socket, ctx: Context, packet: bytes) -> str:
+    """Send packet, then a PINGREQ. 'closed', 'open' (PINGRESP came back) or 'unknown' (timeout)."""
+    try:
+        sock.sendall(packet)
+        sock.sendall(PINGREQ)
+        sock.settimeout(ctx.timeout)
+        data = b""
+        while len(data) < 2:
+            chunk = sock.recv(16)
+            if not chunk:
+                return "closed"
+            data += chunk
+        return "open" if b"\xd0\x00" in data else "closed"
+    except TimeoutError:
+        return "unknown"
+    except OSError:
+        return "closed"
+    finally:
+        sock.close()
+
+
+def _refused(ctx: Context, code: int, what: str) -> Observation:
+    if ctx.mqtt_username:
+        return Observation("inconclusive", f"the test login was refused (return code {code}); {what} not tested")
+    return Observation("secure", f"broker requires a login (return code {code}); {what} not reachable without one")
+
+
 def mqtt_topic_injection(ctx: Context, topic: str = "sensors/+/#/$SYS") -> Observation:
     """A PUBLISH topic with wildcards is illegal; a strict broker closes the connection."""
     try:
-        sock = _mqtt_open(ctx)
-        sock.sendall(_mqtt_connect_packet("edge-redteam-topic"))
-        connack = sock.recv(4)
-        if len(connack) >= 4 and connack[3] != 0:
-            sock.close()
-            return Observation("secure", "broker requires auth; topic injection not reachable anonymously")
-        sock.sendall(_mqtt_publish_packet(topic, b"x"))
-        sock.settimeout(ctx.timeout)
-        after = sock.recv(16)
-        sock.close()
+        sock, code = _mqtt_session(ctx, "edge-redteam-topic")
     except OSError as exc:
-        return Observation("secure", f"broker dropped the connection on an illegal topic ({exc})")
-    if after == b"":
+        return Observation("inconclusive", f"could not reach the broker: {exc}")
+    if code != 0:
+        sock.close()
+        return _refused(ctx, code, "topic injection")
+    state = _still_open_after(sock, ctx, _mqtt_publish_packet(topic, b"x"))
+    if state == "closed":
         return Observation("secure", "broker closed the connection on a wildcard PUBLISH topic")
-    return Observation("weak", f"broker kept the connection after a wildcard PUBLISH topic: {after!r}")
+    if state == "open":
+        return Observation("weak", "broker kept the connection (answered a ping) after a wildcard PUBLISH topic")
+    return Observation("inconclusive", "no answer to a ping after the PUBLISH; cannot tell")
 
 
 def mqtt_oversized_payload(ctx: Context, size: int = 1_048_576) -> Observation:
-    """A broker with no message-size limit accepts a large PUBLISH without complaint."""
+    """A broker with no message-size limit accepts a large PUBLISH and keeps the connection."""
     try:
-        sock = _mqtt_open(ctx)
-        sock.sendall(_mqtt_connect_packet("edge-redteam-size"))
-        connack = sock.recv(4)
-        if len(connack) >= 4 and connack[3] != 0:
-            sock.close()
-            return Observation("secure", "broker requires auth; oversized PUBLISH not reachable anonymously")
-        sock.sendall(_mqtt_publish_packet("edge-redteam/size", b"A" * size))
-        sock.settimeout(ctx.timeout)
-        after = sock.recv(16)
-        sock.close()
+        sock, code = _mqtt_session(ctx, "edge-redteam-size")
     except OSError as exc:
-        return Observation("secure", f"broker refused or closed on an oversized payload ({exc})")
-    if after == b"":
+        return Observation("inconclusive", f"could not reach the broker: {exc}")
+    if code != 0:
+        sock.close()
+        return _refused(ctx, code, "an oversized PUBLISH")
+    state = _still_open_after(sock, ctx, _mqtt_publish_packet("edge-redteam/size", b"A" * size))
+    if state == "closed":
         return Observation("secure", f"broker closed the connection on a {size} byte payload")
-    return Observation("weak", f"broker accepted a {size} byte payload with no limit")
+    if state == "open":
+        return Observation("weak", f"broker accepted a {size} byte payload and still answered a ping")
+    return Observation("inconclusive", f"no answer to a ping after a {size} byte payload; cannot tell")
 
 
 def mqtt_flood(ctx: Context, connections: int = 50) -> Observation:
-    """weak if the broker accepts many rapid anonymous connections with no rate limit."""
-    accepted = 0
-    refused = 0
+    """weak if the broker accepts many rapid connections with no rate limit.
+
+    Without a test login the connections are anonymous; with one, they use it.
+    """
+    accepted = refused = unreachable = 0
     for i in range(connections):
         try:
-            sock = _mqtt_open(ctx)
-            sock.sendall(_mqtt_connect_packet(f"edge-redteam-flood-{i}"))
-            resp = sock.recv(4)
+            sock, code = _mqtt_session(ctx, f"edge-redteam-flood-{i}")
             sock.close()
-            if len(resp) >= 4 and resp[0] == 0x20 and resp[3] == 0:
-                accepted += 1
-            else:
-                refused += 1
         except OSError:
+            unreachable += 1
+            continue
+        if code == 0:
+            accepted += 1
+        else:
             refused += 1
+    who = "logged-in" if ctx.mqtt_username else "anonymous"
+    if unreachable == connections:
+        return Observation("inconclusive", "could not reach the broker at all")
     if accepted == 0:
-        return Observation("secure", f"no anonymous connection accepted during the flood ({refused} refused)")
-    if refused == 0:
-        return Observation("weak", f"all {accepted} rapid connections accepted, no rate limit seen")
-    return Observation("weak", f"{accepted} of {connections} rapid connections accepted ({refused} refused)")
+        if ctx.mqtt_username and refused:
+            return Observation("inconclusive", f"the test login was refused on every connection ({refused})")
+        return Observation("secure", f"no {who} connection accepted during the flood ({refused} refused, "
+                                     f"{unreachable} dropped)")
+    if refused == 0 and unreachable == 0:
+        return Observation("weak", f"all {accepted} rapid {who} connections accepted, no rate limit seen")
+    return Observation("weak", f"{accepted} of {connections} rapid {who} connections accepted "
+                               f"({refused} refused, {unreachable} dropped)")
 
 
 # --------------------------------------------------------------------------- SSH
