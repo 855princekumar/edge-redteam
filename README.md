@@ -23,32 +23,47 @@ that adapts the packs to its app, and gates its releases on an audit report.
 | StreamBridge (camera relay) | web pack in standalone mode and in EdgeShell token mode; ZAP | audit gate on every tag |
 | mqtt-heartbeat-service (node agent) | mqtt pack against the recommended private broker setup (it has no web surface) | audit gate before the GitHub release |
 
-### Results on 28 Dec 2026 (real runs, not estimates)
+### Results (real runs, not estimates)
 
-Each repository's packs were run locally against a disposable copy of the app with edge-redteam
-0.2.0; the numbers below come from those `report.json` files, added up with `edge-redteam
-summarize` ([docs/results/2026-12-28.json](docs/results/2026-12-28.json)).
+Each repository's packs were run against a disposable copy of its app with edge-redteam 0.2.0,
+first on 28 Dec 2026 and again on 29 Dec 2026 after the fixes below. The numbers come from those
+`report.json` files, added up with `edge-redteam summarize`
+([docs/results/2026-12-29.json](docs/results/2026-12-29.json); the first round is
+[docs/results/2026-12-28.json](docs/results/2026-12-28.json)).
 
 | Run | Attacks | Held | Known gap | Failed | Could not run | Skipped (reason given) |
 | --- | --- | --- | --- | --- | --- | --- |
-| EdgeShell web | 7 | 6 | 1 | 0 | 0 | 0 |
+| EdgeShell web | 7 | 7 | 0 | 0 | 0 | 0 |
 | EdgeShell broker | 4 | 2 | 2 | 0 | 0 | 0 |
-| host-guard panel | 7 | 6 | 1 | 0 | 0 | 0 |
+| host-guard panel | 7 | 7 | 0 | 0 | 0 | 0 |
 | host-guard server (ssh, host) | 8 | 8 | 0 | 0 | 0 | 0 |
 | SenseHive web | 7 | 5 | 0 | 0 | 0 | 2 |
 | SenseHive broker | 4 | 2 | 2 | 0 | 0 | 0 |
-| edge-intelligence web | 7 | 4 | 2 | 0 | 0 | 1 |
-| StreamBridge standalone | 7 | 4 | 2 | 0 | 0 | 1 |
-| StreamBridge behind EdgeShell | 7 | 3 | 1 | 0 | 0 | 3 |
+| edge-intelligence web | 7 | 5 | 1 | 0 | 0 | 1 |
+| StreamBridge standalone | 7 | 6 | 0 | 0 | 0 | 1 |
+| StreamBridge behind EdgeShell | 7 | 4 | 0 | 0 | 0 | 3 |
 | mqtt-heartbeat-service broker | 4 | 2 | 2 | 0 | 0 | 0 |
-| **Total** | **62** | **42** | **13** | **0** | **0** | **7** |
+| **Total** | **62** | **48** | **7** | **0** | **0** | **7** |
 
 ZAP baseline on the five web apps: 0 FAIL on each (warnings only, listed in each repository's
 `docs/SECURITY-TESTING.md`).
 
-"Known gap" includes the pack's own declared gaps (the brokers set no message size or connection
-limit) and open findings. Open findings are reported to each repository's maintainer and stay
-visible in that repository's CI reports; their details are published once they are fixed.
+The known gaps are the pack's own declared gaps (the three brokers set no message size or
+connection limit) and one CSRF check that does not apply to edge-intelligence (no cookie session;
+every change needs a bearer token). Skips are checks the probe cannot judge on that app, each with
+its reason and a test in the repository that covers it.
+
+**Found and fixed.** The first round found six weaknesses; each was fixed in the same change that
+wired the repository, with tests, and the second round shows them held:
+
+| Repository | Found on 28 Dec | Fixed |
+| --- | --- | --- |
+| EdgeShell | sign-in limits per address answered only after about 20 tries a minute | 429 after 5 failed sign-ins from one address in 10 minutes |
+| host-guard | a blocked panel sign-in was answered 401, like a wrong code | 429 with `Retry-After` |
+| edge-intelligence | wrong API tokens were never rate-limited | 429 after 10 failures from one address in 5 minutes |
+| StreamBridge | no `X-Frame-Options` header | `X-Frame-Options: DENY` on every response |
+| StreamBridge | sign-in relied on a custom header only | an anti-CSRF token as well |
+| StreamBridge | the session cookie lost `Secure` behind a TLS proxy | proxy headers trusted only from a configured proxy; `Secure` can also be forced |
 
 edge-redteam itself had six confirmed findings fixed before this release, most of them found
 while wiring the repositories (see [docs/audits/0.2.0.md](docs/audits/0.2.0.md)). Each fix
