@@ -12,7 +12,7 @@ from edge_redteam.runner import EXPECTED_VALUES, bundled_packs, load_pack
 
 def test_all_bundled_packs_load_and_are_valid():
     names = bundled_packs()
-    assert set(names) == {"web", "mqtt", "ssh", "host"}
+    assert set(names) == {"web", "mqtt", "ssh", "host", "tls"}
     for name in names:
         pack = load_pack(name)
         assert pack["attacks"]

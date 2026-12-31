@@ -4,6 +4,26 @@ All notable changes to edge-redteam are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- **The `tls` pack** (`tls_client_trust`): tests a client, not a service. The probe plays the
+  server on 127.0.0.1 with test certificates and runs the client command from the profile: it must
+  refuse a self-signed certificate (TLS-SELF-SIGNED), an expired one from a trusted authority
+  (TLS-EXPIRED) and a valid one for another host name (TLS-WRONG-HOST). Each run starts with a
+  control certificate the client must accept, so a broken client is inconclusive, never "secure".
+  The test authority's private key was destroyed after signing (edge_redteam/tls_fixtures).
+- **Injection in the `web` pack** (`web_injection`), a fixed subset of payloads adapted from
+  PayloadsAllTheThings (MIT): WEB-SQLI-ERRORS (a database error that the page without the payload
+  does not show), WEB-XSS-REFLECT (the script reflected unescaped in HTML), WEB-SSTI (`7*7313`
+  evaluated to 51191), WEB-TRAVERSAL-ENCODED (single, double and overlong encodings, doubled dots,
+  in parameters and in the path).
+- **`image-secrets.yml`**, a reusable workflow: TruffleHog over every layer of a container image,
+  pinned by digest, verification off; fails only on a match outside third-party files. Self-tested
+  in CI on a clean image; checked by hand to fail on keys planted in `/app`.
+- Profiles may not change `case` (tls) or `kind` (injection).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

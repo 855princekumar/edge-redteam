@@ -182,7 +182,8 @@ python -m edge_redteam audit-gate --version 0.1.0 --dir docs/audits
 
 | Pack | Attacks |
 | --- | --- |
-| `web` | security headers, auth brute force and lockout, session cookie flags, CSRF, open redirect, path traversal, verbose errors |
+| `web` | security headers, auth brute force and lockout, session cookie flags, CSRF, open redirect, path traversal, verbose errors; injection (0.3.0, payloads adapted from [PayloadsAllTheThings](https://github.com/swisskyrepo/PayloadsAllTheThings), MIT): SQL error disclosure, reflected script, template injection, encoded path traversal |
+| `tls` | TLS clients (0.3.0): the probe plays a server and the client must refuse a self-signed certificate, an expired one, and a valid one for another host name, after a control certificate it must accept ([test certificates](edge_redteam/tls_fixtures/README.md)) |
 | `mqtt` | anonymous connect, topic injection, oversized payload, connection flood (with an optional test login, so a broker that needs one is tested past the login) |
 | `ssh` | weak key exchange (live), password auth offered and root login (from an sshd config dump) |
 | `host` | ported from host-guard's red team (ids kept): extra UID 0 account, passwordless sudo, cron that downloads and runs a script, `/etc/ld.so.preload`, exposed service ports |
@@ -204,6 +205,7 @@ started in another job is not reachable. See [examples/edgeshell-dast.yml](examp
 | `attack-packs.yml` | installs edge-redteam at the pinned tag, starts the app, runs the packs with the repository's profile, puts the report in the job summary and keeps `report.json` as an artifact; fails on any failed defense |
 | `zap-baseline.yml` | starts the app and runs the OWASP ZAP baseline passive scan with the shared rules (`zap/baseline.conf`) plus the repository's own |
 | `release-audit.yml` | passes only when `docs/audits/X.Y.Z.md` exists for the tag with the line `Open confirmed findings: 0` |
+| `image-secrets.yml` | scans every layer of a container image with TruffleHog (pinned, verification off: nothing is sent anywhere); fails only on a match outside third-party files (system packages, installed Python libraries, the CA store), where matches are library examples |
 
 edge-redteam is not on PyPI: the workflows install it from the pinned tag of this repository.
 
@@ -211,6 +213,26 @@ edge-redteam is not on PyPI: the workflows install it from the pinned tag of thi
 [a deliberately hardened fixture app](tests/fixtures/hardened_app.py), which must hold every
 web attack, and runs the web pack against an undefended server, which must show failed
 defenses. That proves the probes see weaknesses and the workflows reach the app.
+
+### The tls pack in a repository
+
+The probe needs the client to run, so a repository runs the pack in its own CI with its client:
+
+```json
+{
+  "name": "my-agent",
+  "attacks": {
+    "TLS-SELF-SIGNED": {"args": {"command": ["python", "-m", "my_agent", "--once", "--server", "{url}"]}},
+    "TLS-EXPIRED":     {"args": {"command": ["python", "-m", "my_agent", "--once", "--server", "{url}"]}},
+    "TLS-WRONG-HOST":  {"args": {"command": ["python", "-m", "my_agent", "--once", "--server", "{url}"]}}
+  }
+}
+```
+
+`{url}` is `https://localhost:PORT/`; `{host}`, `{port}` and `{ca_file}` are there too, and the
+client's environment points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` at the test
+authority. The command is an argument list, never run through a shell. A profile may not change
+which bad certificate an attack uses.
 
 ## Shared OWASP ZAP baseline
 

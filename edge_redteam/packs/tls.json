@@ -1,0 +1,58 @@
+{
+ "name": "tls",
+ "version": "0.3.0",
+ "description": "TLS clients: does the client refuse a server it should not trust? The probe plays the server; the profile gives the client command (args.command, a list with {url}, {host}, {port}, {ca_file}).",
+ "attacks": [
+  {
+   "id": "TLS-SELF-SIGNED",
+   "technique": "T1557",
+   "target": "tls-client",
+   "description": "A self-signed server certificate is refused (anyone in the path could make one)",
+   "steps": [
+    "start a TLS server on 127.0.0.1 with a certificate the client trusts (the control) and run the client: it must complete TLS",
+    "start it again with a self-signed certificate and run the client",
+    "flag a completed TLS handshake: the client accepted a certificate it should refuse"
+   ],
+   "probe": "tls_client_trust",
+   "args": {
+    "case": "self_signed",
+    "command": []
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "TLS-EXPIRED",
+   "technique": "T1557",
+   "target": "tls-client",
+   "description": "An expired certificate from a trusted authority is refused",
+   "steps": [
+    "start a TLS server on 127.0.0.1 with a certificate the client trusts (the control) and run the client: it must complete TLS",
+    "start it again with an expired certificate from the trusted test authority and run the client",
+    "flag a completed TLS handshake: the client accepted a certificate it should refuse"
+   ],
+   "probe": "tls_client_trust",
+   "args": {
+    "case": "expired",
+    "command": []
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "TLS-WRONG-HOST",
+   "technique": "T1557",
+   "target": "tls-client",
+   "description": "A valid certificate for another host name is refused (the host name is checked, not only the signature)",
+   "steps": [
+    "start a TLS server on 127.0.0.1 with a certificate the client trusts (the control) and run the client: it must complete TLS",
+    "start it again with a valid certificate for another host name, from the trusted test authority and run the client",
+    "flag a completed TLS handshake: the client accepted a certificate it should refuse"
+   ],
+   "probe": "tls_client_trust",
+   "args": {
+    "case": "wrong_host",
+    "command": []
+   },
+   "expect": "stopped"
+  }
+ ]
+}

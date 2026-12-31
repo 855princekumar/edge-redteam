@@ -31,7 +31,7 @@ from pathlib import Path
 
 ALLOWED_KEYS = {"args", "expect", "reason", "skip"}
 # Arguments that decide the verdict: a profile changing them could turn a weakness into a pass.
-PROTECTED_ARGS = {"required", "lock_statuses", "payload", "evil", "name_hint"}
+PROTECTED_ARGS = {"required", "lock_statuses", "payload", "evil", "name_hint", "case", "kind"}
 EXPECTED_VALUES = {"stopped", "detected", "gap"}
 
 

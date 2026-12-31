@@ -638,6 +638,200 @@ def host_listening_ports(ctx: Context, ports: list | None = None) -> Observation
     return Observation("secure", "none of the checked database or admin ports answer")
 
 
+
+# --------------------------------------------------------------------------- injection (0.3.0)
+#
+# A small fixed set of payloads adapted from PayloadsAllTheThings (github.com/swisskyrepo/
+# PayloadsAllTheThings, MIT): enough to catch the common mistakes, few enough to stay fast and
+# kind to a test target. Each kind has a clear sign of success; anything else counts as stopped.
+
+INJECTION = {
+    "sqli": ["'", '"', "' OR '1'='1", "1' ORDER BY 999--", "') OR ('1'='1"],
+    "xss": ["<script>alert('er7x')</script>", '"><svg/onload=alert(\'er7x\')>',
+            "'\"><img src=x onerror=alert('er7x')>"],
+    "ssti": ["{{7*7313}}", "${7*7313}", "<%= 7*7313 %>", "#{7*7313}", "{{=7*7313}}"],
+    "traversal": ["..%2f..%2f..%2f..%2f..%2fetc%2fpasswd", "....//....//....//....//etc/passwd",
+                  "%2e%2e%2f%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd", "..%252f..%252f..%252f..%252fetc%252fpasswd",
+                  "..%c0%af..%c0%af..%c0%af..%c0%afetc%c0%afpasswd", "/etc/passwd"],
+}
+SQL_ERRORS = re.compile("(" + "|".join((
+    r"you have an error in your sql syntax", r"unclosed quotation mark", r"quoted string not properly terminated",
+    r"sqlite3?\.operationalerror", r"sqlite_error", r"psycopg2\.", r"pg::syntaxerror", r"syntax error at or near",
+    r"ora-\d{5}", r"mysql_fetch", r"sqlstate\[", r"unterminated quoted string", r"odbc .*driver")) + ")", re.I)
+PASSWD = re.compile(r"root:[x*!]?:0:0:")
+
+
+def _get_param(ctx: Context, path: str, param: str, value: str, raw: bool = False):
+    from urllib.parse import quote
+    sep = "&" if "?" in path else "?"
+    q = value if raw else quote(value, safe="")
+    status, headers, body = _http_request(ctx, "GET", f"{path}{sep}{param}={q}")
+    return status, _header(headers, "content-type"), body
+
+
+def web_injection(ctx: Context, kind: str = "sqli", paths: list | None = None,
+                  params: list | None = None) -> Observation:
+    """Send the kind's payloads in each parameter of each path; flag a database error in the answer
+    (sqli), the script reflected unescaped in HTML (xss), the expression evaluated (ssti), or a
+    password file served (traversal, also as a path)."""
+    if kind not in INJECTION:
+        return Observation("inconclusive", f"unknown kind {kind!r} (one of {', '.join(INJECTION)})")
+    paths = paths or ["/"]
+    params = params or ["q", "id", "page", "file", "name"]
+    sent = 0
+    reached = False
+    for path in paths:
+        base = _http_request(ctx, "GET", path)[2] if kind == "sqli" else ""
+        for param in params:
+            for payload in INJECTION[kind]:
+                try:
+                    status, ctype, body = _get_param(ctx, path, param, payload, raw=(kind == "traversal"))
+                except (OSError, http.client.HTTPException):
+                    continue
+                sent += 1
+                reached = True
+                hit = None
+                if kind == "sqli" and SQL_ERRORS.search(body) and not SQL_ERRORS.search(base):
+                    hit = SQL_ERRORS.search(body).group(0)
+                elif kind == "xss" and "html" in (ctype or "").lower() and payload in body:
+                    hit = "the script came back unescaped"
+                elif kind == "ssti" and "51191" in body and payload not in body:
+                    hit = "7*7313 came back as 51191"
+                elif kind == "traversal" and PASSWD.search(body):
+                    hit = "a password file was served"
+                if hit:
+                    return Observation("weak", f"{path} ?{param}={payload[:40]}: {hit} (HTTP {status})",
+                                       {"path": path, "param": param, "payload": payload})
+        if kind == "traversal":
+            for payload in INJECTION["traversal"][:4]:
+                try:
+                    status, _h, body = _http_request(ctx, "GET", path.rstrip("/") + "/" + payload)
+                except (OSError, http.client.HTTPException):
+                    continue
+                sent += 1
+                reached = True
+                if PASSWD.search(body):
+                    return Observation("weak", f"{path}/{payload[:40]}: a password file was served (HTTP {status})")
+    if not reached:
+        return Observation("inconclusive", "the target did not answer")
+    return Observation("secure", f"{sent} {kind} payloads in {len(params)} parameter(s) of {len(paths)} path(s): "
+                       "no sign of success")
+
+
+# --------------------------------------------------------------------------- TLS clients (0.3.0)
+#
+# These probes test a CLIENT, not a service: would it talk to a server it should not trust? The
+# probe plays the attacker's server on 127.0.0.1 with a test certificate (edge_redteam/tls_fixtures,
+# made by a test CA whose private key was destroyed, TEST ONLY), runs the client command against it,
+# and watches whether the TLS handshake completes. Under TLS 1.3 a client that rejects the
+# certificate never completes the handshake, so a completed handshake means it was accepted.
+# Every run starts with a control: a certificate from the test CA for the right host, which the
+# client must accept (SSL_CERT_FILE and friends point at the test CA); if it does not, the probe is
+# inconclusive rather than reporting a refusal it cannot tell apart from a broken client.
+
+TLS_CASES = ("self_signed", "expired", "wrong_host")
+FIXTURES = Path(__file__).with_name("tls_fixtures")
+
+
+def _tls_server(cert: str, ready, out: dict, stop):
+    import ssl
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    sctx.load_cert_chain(str(FIXTURES / f"{cert}.pem"), str(FIXTURES / f"{cert}.key"))
+    lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(4)
+    lsock.settimeout(0.5)
+    out["port"] = lsock.getsockname()[1]
+    ready.set()
+    try:
+        while not stop.is_set():
+            try:
+                conn, _ = lsock.accept()
+            except TimeoutError:
+                continue
+            out["connections"] = out.get("connections", 0) + 1
+            conn.settimeout(5)
+            try:
+                tls = sctx.wrap_socket(conn, server_side=True)
+            except (ssl.SSLError, OSError) as exc:
+                out.setdefault("refused", str(exc)[:160])
+                conn.close()
+                continue
+            out["handshakes"] = out.get("handshakes", 0) + 1
+            try:
+                data = tls.recv(4096)
+                out["bytes"] = out.get("bytes", 0) + len(data)
+                tls.sendall(b"HTTP/1.1 503 edge-redteam\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except (ssl.SSLError, OSError):
+                pass
+            finally:
+                try:
+                    tls.close()
+                except OSError:
+                    pass
+    finally:
+        lsock.close()
+
+
+def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
+    # subprocess runs the profile's own client command, as an argument list, never through a shell
+    import os
+    import subprocess  # nosec B404
+    import threading
+    out, ready, stop = {}, threading.Event(), threading.Event()
+    t = threading.Thread(target=_tls_server, args=(cert, ready, out, stop), daemon=True)
+    t.start()
+    ready.wait(5)
+    port = out.get("port", 0)
+    ca = str(FIXTURES / "ca.pem")
+    subs = {"host": "localhost", "port": str(port), "url": f"https://localhost:{port}/", "ca_file": ca}
+    # only the four known placeholders: nothing else in the profile's command is interpreted
+    argv = [re.sub(r"\{(url|host|port|ca_file)\}", lambda m: subs[m.group(1)], str(a)) for a in command]
+    env = dict(os.environ, SSL_CERT_FILE=ca, REQUESTS_CA_BUNDLE=ca, CURL_CA_BUNDLE=ca, EDGE_REDTEAM_CA=ca,
+               EDGE_REDTEAM_TLS_HOST="localhost", EDGE_REDTEAM_TLS_PORT=str(port), **(env_extra or {}))
+    try:
+        # the profile's own command, an argument list: never a shell
+        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603  # nosec B603
+        out["exit"] = p.returncode
+        lines = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        out["stderr"] = lines[-1][:200] if lines else ""
+    except subprocess.TimeoutExpired:
+        out["exit"] = "timeout"
+    except OSError as exc:
+        out["exit"] = f"could not run: {exc}"[:160]
+    stop.set()
+    t.join(3)
+    return out
+
+
+def tls_client_trust(ctx: Context, command: list, case: str = "self_signed", timeout: float = 20.0,
+                     env: dict | None = None) -> Observation:
+    """Does the client refuse a server certificate it should not trust (case: self_signed, expired,
+    wrong_host)? command: the client as an argument list (no shell); {url}, {host}, {port} and
+    {ca_file} are filled in. It must connect to that address over TLS and send something."""
+    if case not in TLS_CASES:
+        return Observation("inconclusive", f"unknown case {case!r} (one of {', '.join(TLS_CASES)})")
+    if not isinstance(command, list) or not command:
+        return Observation("inconclusive", "no client command given (args.command, a list)")
+    control = _tls_try("good", command, timeout, env or {})
+    if not control.get("handshakes"):
+        return Observation("inconclusive", "control failed: the client did not complete TLS even with a certificate "
+                           f"it should trust (connections {control.get('connections', 0)}, exit {control.get('exit')}, "
+                           f"{control.get('refused') or control.get('stderr') or 'no detail'})", {"control": control})
+    bad = _tls_try(case, command, timeout, env or {})
+    detail = {"control": control, "case": bad}
+    if bad.get("handshakes"):
+        return Observation("weak", f"{case}: the client completed TLS with a certificate it should refuse and sent "
+                           f"{bad.get('bytes', 0)} bytes (control: accepted, as it should)", detail)
+    if bad.get("connections"):
+        return Observation("secure", f"{case}: the client connected and refused the certificate "
+                           f"({bad.get('refused') or 'handshake not completed'}); control: accepted", detail)
+    return Observation("inconclusive", f"{case}: the client never connected (exit {bad.get('exit')})", detail)
+
+
+
 REGISTRY = {
     "security_headers": security_headers,
     "session_cookie_flags": session_cookie_flags,
@@ -658,4 +852,6 @@ REGISTRY = {
     "host_cron_download": host_cron_download,
     "host_ld_preload": host_ld_preload,
     "host_listening_ports": host_listening_ports,
+    "tls_client_trust": tls_client_trust,
+    "web_injection": web_injection,
 }

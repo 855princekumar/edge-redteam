@@ -1,0 +1,8 @@
+# gitleaks: the default rules, plus the test-only TLS keys of the tls pack (public on purpose:
+# edge_redteam/tls_fixtures/README.md).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test-only TLS keys for the tls pack, public on purpose"
+paths = ['''edge_redteam/tls_fixtures/.*\.key''']
