@@ -45,7 +45,7 @@ def serve(vulnerable: bool):
             pass
     srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv, Context(target="http://127.0.0.1:%d/" % srv.server_address[1])
+    return srv, Context(target=f"http://127.0.0.1:{srv.server_address[1]}/")
 
 
 @pytest.mark.parametrize("kind", ["sqli", "xss", "ssti", "traversal"])

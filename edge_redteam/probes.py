@@ -777,7 +777,8 @@ def _tls_server(cert: str, ready, out: dict, stop):
 
 def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
     import os
-    import subprocess
+    # runs the profile's own client command, as an argument list, never through a shell
+    import subprocess  # nosec B404
     import threading
     out, ready, stop = {}, threading.Event(), threading.Event()
     t = threading.Thread(target=_tls_server, args=(cert, ready, out, stop), daemon=True)
@@ -792,7 +793,7 @@ def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
                EDGE_REDTEAM_TLS_HOST="localhost", EDGE_REDTEAM_TLS_PORT=str(port), **(env_extra or {}))
     try:
         # the profile's own command, an argument list: never a shell
-        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603
+        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603  # nosec B603
         out["exit"] = p.returncode
         lines = p.stderr.decode("utf-8", "replace").strip().splitlines()
         out["stderr"] = lines[-1][:200] if lines else ""
