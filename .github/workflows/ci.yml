@@ -119,3 +119,9 @@ jobs:
       start_command: nohup python tests/fixtures/hardened_app.py 8080 > /tmp/app.log 2>&1 &
       health_url: http://127.0.0.1:8080/healthz
       edge_redteam_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+  selftest-image-secrets:
+    name: Self-test of the reusable image secret scan
+    uses: ./.github/workflows/image-secrets.yml
+    with:
+      image: python:3.12-slim

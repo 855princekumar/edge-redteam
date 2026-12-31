@@ -638,6 +638,86 @@ def host_listening_ports(ctx: Context, ports: list | None = None) -> Observation
     return Observation("secure", "none of the checked database or admin ports answer")
 
 
+
+# --------------------------------------------------------------------------- injection (0.3.0)
+#
+# A small fixed set of payloads adapted from PayloadsAllTheThings (github.com/swisskyrepo/
+# PayloadsAllTheThings, MIT): enough to catch the common mistakes, few enough to stay fast and
+# kind to a test target. Each kind has a clear sign of success; anything else counts as stopped.
+
+INJECTION = {
+    "sqli": ["'", '"', "' OR '1'='1", "1' ORDER BY 999--", "') OR ('1'='1"],
+    "xss": ["<script>alert('er7x')</script>", '"><svg/onload=alert(\'er7x\')>',
+            "'\"><img src=x onerror=alert('er7x')>"],
+    "ssti": ["{{7*7313}}", "${7*7313}", "<%= 7*7313 %>", "#{7*7313}", "{{=7*7313}}"],
+    "traversal": ["..%2f..%2f..%2f..%2f..%2fetc%2fpasswd", "....//....//....//....//etc/passwd",
+                  "%2e%2e%2f%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd", "..%252f..%252f..%252f..%252fetc%252fpasswd",
+                  "..%c0%af..%c0%af..%c0%af..%c0%afetc%c0%afpasswd", "/etc/passwd"],
+}
+SQL_ERRORS = re.compile("(" + "|".join((
+    r"you have an error in your sql syntax", r"unclosed quotation mark", r"quoted string not properly terminated",
+    r"sqlite3?\.operationalerror", r"sqlite_error", r"psycopg2\.", r"pg::syntaxerror", r"syntax error at or near",
+    r"ora-\d{5}", r"mysql_fetch", r"sqlstate\[", r"unterminated quoted string", r"odbc .*driver")) + ")", re.I)
+PASSWD = re.compile(r"root:[x*!]?:0:0:")
+
+
+def _get_param(ctx: Context, path: str, param: str, value: str, raw: bool = False):
+    from urllib.parse import quote
+    sep = "&" if "?" in path else "?"
+    q = value if raw else quote(value, safe="")
+    status, headers, body = _http_request(ctx, "GET", f"{path}{sep}{param}={q}")
+    return status, _header(headers, "content-type"), body
+
+
+def web_injection(ctx: Context, kind: str = "sqli", paths: list | None = None,
+                  params: list | None = None) -> Observation:
+    """Send the kind's payloads in each parameter of each path; flag a database error in the answer
+    (sqli), the script reflected unescaped in HTML (xss), the expression evaluated (ssti), or a
+    password file served (traversal, also as a path)."""
+    if kind not in INJECTION:
+        return Observation("inconclusive", f"unknown kind {kind!r} (one of {', '.join(INJECTION)})")
+    paths = paths or ["/"]
+    params = params or ["q", "id", "page", "file", "name"]
+    sent = 0
+    reached = False
+    for path in paths:
+        base = _http_request(ctx, "GET", path)[2] if kind == "sqli" else ""
+        for param in params:
+            for payload in INJECTION[kind]:
+                try:
+                    status, ctype, body = _get_param(ctx, path, param, payload, raw=(kind == "traversal"))
+                except (OSError, http.client.HTTPException):
+                    continue
+                sent += 1
+                reached = True
+                hit = None
+                if kind == "sqli" and SQL_ERRORS.search(body) and not SQL_ERRORS.search(base):
+                    hit = SQL_ERRORS.search(body).group(0)
+                elif kind == "xss" and "html" in (ctype or "").lower() and payload in body:
+                    hit = "the script came back unescaped"
+                elif kind == "ssti" and "51191" in body and payload not in body:
+                    hit = "7*7313 came back as 51191"
+                elif kind == "traversal" and PASSWD.search(body):
+                    hit = "a password file was served"
+                if hit:
+                    return Observation("weak", f"{path} ?{param}={payload[:40]}: {hit} (HTTP {status})",
+                                       {"path": path, "param": param, "payload": payload})
+        if kind == "traversal":
+            for payload in INJECTION["traversal"][:4]:
+                try:
+                    status, _h, body = _http_request(ctx, "GET", path.rstrip("/") + "/" + payload)
+                except (OSError, http.client.HTTPException):
+                    continue
+                sent += 1
+                reached = True
+                if PASSWD.search(body):
+                    return Observation("weak", f"{path}/{payload[:40]}: a password file was served (HTTP {status})")
+    if not reached:
+        return Observation("inconclusive", "the target did not answer")
+    return Observation("secure", f"{sent} {kind} payloads in {len(params)} parameter(s) of {len(paths)} path(s): "
+                       "no sign of success")
+
+
 # --------------------------------------------------------------------------- TLS clients (0.3.0)
 #
 # These probes test a CLIENT, not a service: would it talk to a server it should not trust? The
@@ -653,7 +733,7 @@ TLS_CASES = ("self_signed", "expired", "wrong_host")
 FIXTURES = Path(__file__).with_name("tls_fixtures")
 
 
-def _tls_server(cert: str, ready: "threading.Event", out: dict, stop: "threading.Event"):
+def _tls_server(cert: str, ready, out: dict, stop):
     import ssl
     sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     sctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -669,7 +749,7 @@ def _tls_server(cert: str, ready: "threading.Event", out: dict, stop: "threading
         while not stop.is_set():
             try:
                 conn, _ = lsock.accept()
-            except socket.timeout:
+            except TimeoutError:
                 continue
             out["connections"] = out.get("connections", 0) + 1
             conn.settimeout(5)
@@ -706,13 +786,16 @@ def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
     port = out.get("port", 0)
     ca = str(FIXTURES / "ca.pem")
     subs = {"host": "localhost", "port": str(port), "url": f"https://localhost:{port}/", "ca_file": ca}
-    argv = [str(a).format(**subs) for a in command]
+    # only the four known placeholders: nothing else in the profile's command is interpreted
+    argv = [re.sub(r"\{(url|host|port|ca_file)\}", lambda m: subs[m.group(1)], str(a)) for a in command]
     env = dict(os.environ, SSL_CERT_FILE=ca, REQUESTS_CA_BUNDLE=ca, CURL_CA_BUNDLE=ca, EDGE_REDTEAM_CA=ca,
                EDGE_REDTEAM_TLS_HOST="localhost", EDGE_REDTEAM_TLS_PORT=str(port), **(env_extra or {}))
     try:
-        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603 - the pack's own command, no shell
+        # the profile's own command, an argument list: never a shell
+        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603
         out["exit"] = p.returncode
-        out["stderr"] = p.stderr.decode("utf-8", "replace").strip().splitlines()[-1:][0][:200] if p.stderr.strip() else ""
+        lines = p.stderr.decode("utf-8", "replace").strip().splitlines()
+        out["stderr"] = lines[-1][:200] if lines else ""
     except subprocess.TimeoutExpired:
         out["exit"] = "timeout"
     except OSError as exc:
@@ -769,4 +852,5 @@ REGISTRY = {
     "host_ld_preload": host_ld_preload,
     "host_listening_ports": host_listening_ports,
     "tls_client_trust": tls_client_trust,
+    "web_injection": web_injection,
 }

@@ -30,7 +30,7 @@ edge-redteam = "edge_redteam.runner:main"
 packages = ["edge_redteam"]
 
 [tool.setuptools.package-data]
-edge_redteam = ["packs/*.json"]
+edge_redteam = ["packs/*.json", "tls_fixtures/*.pem", "tls_fixtures/*.key", "tls_fixtures/README.md"]
 
 [tool.ruff]
 line-length = 120

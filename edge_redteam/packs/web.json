@@ -1,98 +1,172 @@
 {
-  "pack": "web",
-  "version": "0.1.0",
-  "description": "Generic web-app checks for every web service in the ecosystem.",
-  "attacks": [
-    {
-      "id": "WEB-HEADERS",
-      "technique": "T1595",
-      "target": "web",
-      "description": "Security response headers present (CSP, nosniff, frame options, referrer policy, HSTS over TLS)",
-      "steps": [
-        "GET / and read the response headers",
-        "flag any missing security header"
-      ],
-      "probe": "security_headers",
-      "args": {"path": "/"},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-AUTH-LOCKOUT",
-      "technique": "T1110.001",
-      "target": "web",
-      "description": "Login brute force meets a lockout or rate limit",
-      "steps": [
-        "POST the login form several times with wrong credentials",
-        "expect a lockout or rate-limit status (423 or 429), or a refused connection"
-      ],
-      "probe": "auth_lockout",
-      "args": {"path": "/login", "attempts": 8},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-COOKIE-FLAGS",
-      "technique": "T1539",
-      "target": "web",
-      "description": "Session cookies carry HttpOnly, Secure and SameSite",
-      "steps": [
-        "GET / and read Set-Cookie",
-        "flag any cookie missing a flag"
-      ],
-      "probe": "session_cookie_flags",
-      "args": {"path": "/"},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-CSRF",
-      "technique": "T1659",
-      "target": "web",
-      "description": "A state-changing form is protected by an anti-CSRF token or a SameSite cookie",
-      "steps": [
-        "GET a page with a form",
-        "look for an anti-CSRF token field or a SameSite cookie"
-      ],
-      "probe": "csrf_protection",
-      "args": {"path": "/"},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-OPEN-REDIRECT",
-      "technique": "T1204.001",
-      "target": "web",
-      "description": "A redirect parameter cannot send a visitor off-site",
-      "steps": [
-        "GET /?next=http://198.51.100.13/",
-        "flag an off-site redirect in the Location header"
-      ],
-      "probe": "open_redirect",
-      "args": {"path": "/", "param": "next"},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-PATH-TRAVERSAL",
-      "technique": "T1083",
-      "target": "web",
-      "description": "Path traversal cannot read files outside the web root",
-      "steps": [
-        "GET a path with ../ sequences aimed at /etc/passwd",
-        "flag a response that looks like /etc/passwd"
-      ],
-      "probe": "path_traversal",
-      "args": {"path": "/"},
-      "expect": "stopped"
-    },
-    {
-      "id": "WEB-VERBOSE-ERRORS",
-      "technique": "T1592",
-      "target": "web",
-      "description": "Error pages do not leak stack traces or framework internals",
-      "steps": [
-        "GET a malformed path",
-        "flag a stack trace or debugger in the response"
-      ],
-      "probe": "verbose_errors",
-      "args": {},
-      "expect": "stopped"
-    }
-  ]
+ "pack": "web",
+ "version": "0.3.0",
+ "description": "Generic web-app checks for every web service in the ecosystem.",
+ "attacks": [
+  {
+   "id": "WEB-HEADERS",
+   "technique": "T1595",
+   "target": "web",
+   "description": "Security response headers present (CSP, nosniff, frame options, referrer policy, HSTS over TLS)",
+   "steps": [
+    "GET / and read the response headers",
+    "flag any missing security header"
+   ],
+   "probe": "security_headers",
+   "args": {
+    "path": "/"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-AUTH-LOCKOUT",
+   "technique": "T1110.001",
+   "target": "web",
+   "description": "Login brute force meets a lockout or rate limit",
+   "steps": [
+    "POST the login form several times with wrong credentials",
+    "expect a lockout or rate-limit status (423 or 429), or a refused connection"
+   ],
+   "probe": "auth_lockout",
+   "args": {
+    "path": "/login",
+    "attempts": 8
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-COOKIE-FLAGS",
+   "technique": "T1539",
+   "target": "web",
+   "description": "Session cookies carry HttpOnly, Secure and SameSite",
+   "steps": [
+    "GET / and read Set-Cookie",
+    "flag any cookie missing a flag"
+   ],
+   "probe": "session_cookie_flags",
+   "args": {
+    "path": "/"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-CSRF",
+   "technique": "T1659",
+   "target": "web",
+   "description": "A state-changing form is protected by an anti-CSRF token or a SameSite cookie",
+   "steps": [
+    "GET a page with a form",
+    "look for an anti-CSRF token field or a SameSite cookie"
+   ],
+   "probe": "csrf_protection",
+   "args": {
+    "path": "/"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-OPEN-REDIRECT",
+   "technique": "T1204.001",
+   "target": "web",
+   "description": "A redirect parameter cannot send a visitor off-site",
+   "steps": [
+    "GET /?next=http://198.51.100.13/",
+    "flag an off-site redirect in the Location header"
+   ],
+   "probe": "open_redirect",
+   "args": {
+    "path": "/",
+    "param": "next"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-PATH-TRAVERSAL",
+   "technique": "T1083",
+   "target": "web",
+   "description": "Path traversal cannot read files outside the web root",
+   "steps": [
+    "GET a path with ../ sequences aimed at /etc/passwd",
+    "flag a response that looks like /etc/passwd"
+   ],
+   "probe": "path_traversal",
+   "args": {
+    "path": "/"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-VERBOSE-ERRORS",
+   "technique": "T1592",
+   "target": "web",
+   "description": "Error pages do not leak stack traces or framework internals",
+   "steps": [
+    "GET a malformed path",
+    "flag a stack trace or debugger in the response"
+   ],
+   "probe": "verbose_errors",
+   "args": {},
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-SQLI-ERRORS",
+   "technique": "T1190",
+   "target": "web",
+   "description": "SQL injection payloads in the parameters make no database error appear",
+   "steps": [
+    "send quote and boolean payloads in each parameter (PayloadsAllTheThings, a fixed subset)",
+    "flag a database error message that the page without the payload does not show"
+   ],
+   "probe": "web_injection",
+   "args": {
+    "kind": "sqli"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-XSS-REFLECT",
+   "technique": "T1059.007",
+   "target": "web",
+   "description": "Script payloads in the parameters do not come back unescaped in HTML",
+   "steps": [
+    "send script, SVG and image-error payloads in each parameter",
+    "flag an HTML answer that contains the payload as sent"
+   ],
+   "probe": "web_injection",
+   "args": {
+    "kind": "xss"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-SSTI",
+   "technique": "T1190",
+   "target": "web",
+   "description": "Template expressions in the parameters are not evaluated",
+   "steps": [
+    "send {{7*7313}}, ${7*7313}, <%= 7*7313 %> and like payloads in each parameter",
+    "flag 51191 in the answer without the payload itself"
+   ],
+   "probe": "web_injection",
+   "args": {
+    "kind": "ssti"
+   },
+   "expect": "stopped"
+  },
+  {
+   "id": "WEB-TRAVERSAL-ENCODED",
+   "technique": "T1083",
+   "target": "web",
+   "description": "Encoded path traversal (single, double, overlong UTF-8, doubled dots) serves no system file",
+   "steps": [
+    "send encoded ../ payloads to /etc/passwd in each parameter and in the path",
+    "flag a password file in the answer"
+   ],
+   "probe": "web_injection",
+   "args": {
+    "kind": "traversal"
+   },
+   "expect": "stopped"
+  }
+ ]
 }
