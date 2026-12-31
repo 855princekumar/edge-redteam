@@ -776,8 +776,8 @@ def _tls_server(cert: str, ready, out: dict, stop):
 
 
 def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
+    # subprocess runs the profile's own client command, as an argument list, never through a shell
     import os
-    # runs the profile's own client command, as an argument list, never through a shell
     import subprocess  # nosec B404
     import threading
     out, ready, stop = {}, threading.Event(), threading.Event()
