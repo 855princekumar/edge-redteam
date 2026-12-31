@@ -638,6 +638,116 @@ def host_listening_ports(ctx: Context, ports: list | None = None) -> Observation
     return Observation("secure", "none of the checked database or admin ports answer")
 
 
+# --------------------------------------------------------------------------- TLS clients (0.3.0)
+#
+# These probes test a CLIENT, not a service: would it talk to a server it should not trust? The
+# probe plays the attacker's server on 127.0.0.1 with a test certificate (edge_redteam/tls_fixtures,
+# made by a test CA whose private key was destroyed, TEST ONLY), runs the client command against it,
+# and watches whether the TLS handshake completes. Under TLS 1.3 a client that rejects the
+# certificate never completes the handshake, so a completed handshake means it was accepted.
+# Every run starts with a control: a certificate from the test CA for the right host, which the
+# client must accept (SSL_CERT_FILE and friends point at the test CA); if it does not, the probe is
+# inconclusive rather than reporting a refusal it cannot tell apart from a broken client.
+
+TLS_CASES = ("self_signed", "expired", "wrong_host")
+FIXTURES = Path(__file__).with_name("tls_fixtures")
+
+
+def _tls_server(cert: str, ready: "threading.Event", out: dict, stop: "threading.Event"):
+    import ssl
+    sctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    sctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    sctx.load_cert_chain(str(FIXTURES / f"{cert}.pem"), str(FIXTURES / f"{cert}.key"))
+    lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    lsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(4)
+    lsock.settimeout(0.5)
+    out["port"] = lsock.getsockname()[1]
+    ready.set()
+    try:
+        while not stop.is_set():
+            try:
+                conn, _ = lsock.accept()
+            except socket.timeout:
+                continue
+            out["connections"] = out.get("connections", 0) + 1
+            conn.settimeout(5)
+            try:
+                tls = sctx.wrap_socket(conn, server_side=True)
+            except (ssl.SSLError, OSError) as exc:
+                out.setdefault("refused", str(exc)[:160])
+                conn.close()
+                continue
+            out["handshakes"] = out.get("handshakes", 0) + 1
+            try:
+                data = tls.recv(4096)
+                out["bytes"] = out.get("bytes", 0) + len(data)
+                tls.sendall(b"HTTP/1.1 503 edge-redteam\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except (ssl.SSLError, OSError):
+                pass
+            finally:
+                try:
+                    tls.close()
+                except OSError:
+                    pass
+    finally:
+        lsock.close()
+
+
+def _tls_try(cert: str, command: list, timeout: float, env_extra: dict) -> dict:
+    import os
+    import subprocess
+    import threading
+    out, ready, stop = {}, threading.Event(), threading.Event()
+    t = threading.Thread(target=_tls_server, args=(cert, ready, out, stop), daemon=True)
+    t.start()
+    ready.wait(5)
+    port = out.get("port", 0)
+    ca = str(FIXTURES / "ca.pem")
+    subs = {"host": "localhost", "port": str(port), "url": f"https://localhost:{port}/", "ca_file": ca}
+    argv = [str(a).format(**subs) for a in command]
+    env = dict(os.environ, SSL_CERT_FILE=ca, REQUESTS_CA_BUNDLE=ca, CURL_CA_BUNDLE=ca, EDGE_REDTEAM_CA=ca,
+               EDGE_REDTEAM_TLS_HOST="localhost", EDGE_REDTEAM_TLS_PORT=str(port), **(env_extra or {}))
+    try:
+        p = subprocess.run(argv, env=env, capture_output=True, timeout=timeout, check=False)  # noqa: S603 - the pack's own command, no shell
+        out["exit"] = p.returncode
+        out["stderr"] = p.stderr.decode("utf-8", "replace").strip().splitlines()[-1:][0][:200] if p.stderr.strip() else ""
+    except subprocess.TimeoutExpired:
+        out["exit"] = "timeout"
+    except OSError as exc:
+        out["exit"] = f"could not run: {exc}"[:160]
+    stop.set()
+    t.join(3)
+    return out
+
+
+def tls_client_trust(ctx: Context, command: list, case: str = "self_signed", timeout: float = 20.0,
+                     env: dict | None = None) -> Observation:
+    """Does the client refuse a server certificate it should not trust (case: self_signed, expired,
+    wrong_host)? command: the client as an argument list (no shell); {url}, {host}, {port} and
+    {ca_file} are filled in. It must connect to that address over TLS and send something."""
+    if case not in TLS_CASES:
+        return Observation("inconclusive", f"unknown case {case!r} (one of {', '.join(TLS_CASES)})")
+    if not isinstance(command, list) or not command:
+        return Observation("inconclusive", "no client command given (args.command, a list)")
+    control = _tls_try("good", command, timeout, env or {})
+    if not control.get("handshakes"):
+        return Observation("inconclusive", "control failed: the client did not complete TLS even with a certificate "
+                           f"it should trust (connections {control.get('connections', 0)}, exit {control.get('exit')}, "
+                           f"{control.get('refused') or control.get('stderr') or 'no detail'})", {"control": control})
+    bad = _tls_try(case, command, timeout, env or {})
+    detail = {"control": control, "case": bad}
+    if bad.get("handshakes"):
+        return Observation("weak", f"{case}: the client completed TLS with a certificate it should refuse and sent "
+                           f"{bad.get('bytes', 0)} bytes (control: accepted, as it should)", detail)
+    if bad.get("connections"):
+        return Observation("secure", f"{case}: the client connected and refused the certificate "
+                           f"({bad.get('refused') or 'handshake not completed'}); control: accepted", detail)
+    return Observation("inconclusive", f"{case}: the client never connected (exit {bad.get('exit')})", detail)
+
+
+
 REGISTRY = {
     "security_headers": security_headers,
     "session_cookie_flags": session_cookie_flags,
@@ -658,4 +768,5 @@ REGISTRY = {
     "host_cron_download": host_cron_download,
     "host_ld_preload": host_ld_preload,
     "host_listening_ports": host_listening_ports,
+    "tls_client_trust": tls_client_trust,
 }
