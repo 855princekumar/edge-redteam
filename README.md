@@ -11,17 +11,19 @@ never ship to a production server. Standard library only, no third-party depende
 
 ## The ecosystem it serves
 
-Every product repository calls edge-redteam from its own CI, pinned at `v0.2.0`, with a profile
-that adapts the packs to its app, and gates its releases on an audit report.
+Every product repository calls edge-redteam from its own CI, pinned at a release (`v0.3.0` in
+SenseHive, edge-intelligence, StreamBridge and mqtt-heartbeat-service; host-guard moves with its
+next pull request; EdgeShell stays on `v0.2.0` while its CI is paused), with a profile that adapts
+the packs to its app, and gates its releases on an audit report.
 
 | Repository | What runs on every pull request | Release gate |
 | --- | --- | --- |
 | EdgeShell (fleet manager) | web pack and ZAP against a disposable stack (nginx, app, broker); mqtt pack against its private broker with a throwaway login | audit gate before the image is published |
-| host-guard (server guard) | web pack and ZAP against its panel; ssh and host packs against its hardened test server; its own 79-attack red team as before | audit gate before PyPI |
-| SenseHive (MQTT logger, heartbeat hub) | web pack and ZAP against the dashboard; mqtt pack against a login-required broker | audit gate before the images and PyPI |
-| edge-intelligence (fleet analytics) | web pack and ZAP against its web view on made-up data | audit gate on every tag |
+| host-guard (server guard) | web pack and ZAP against its panel; ssh and host packs against its hardened test server; its own 79-attack red team as before; the tls pack against its updater's download client is in review | audit gate before PyPI |
+| SenseHive (MQTT logger, heartbeat hub) | web pack and ZAP against the dashboard; mqtt pack against a login-required broker; tls pack against its broker links; image secret scan | audit gate before the images and PyPI |
+| edge-intelligence (fleet analytics) | web pack and ZAP against its web view on made-up data; image secret scan | audit gate on every tag |
 | StreamBridge (camera relay) | web pack in standalone mode and in EdgeShell token mode; ZAP | audit gate on every tag |
-| mqtt-heartbeat-service (node agent) | mqtt pack against the recommended private broker setup (it has no web surface) | audit gate before the GitHub release |
+| mqtt-heartbeat-service (node agent) | mqtt pack against the recommended private broker setup (it has no web surface); tls pack against the agent's broker connection | audit gate before the GitHub release |
 
 ### Results (real runs, not estimates)
 
@@ -175,7 +177,7 @@ python -m edge_redteam run web --target http://127.0.0.1:8080 --profile ci/redte
 python -m edge_redteam summarize a/report.json b/report.json --json summary.json
 
 # the release audit gate, also runnable directly
-python -m edge_redteam audit-gate --version 0.1.0 --dir docs/audits
+python -m edge_redteam audit-gate --version 0.3.0 --dir docs/audits
 ```
 
 ## The packs
